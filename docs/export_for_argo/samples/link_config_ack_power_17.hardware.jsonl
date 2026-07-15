@@ -1,0 +1,1 @@
+{"v": 1, "src": "tx", "dst": "nsu", "ts": 25183, "t": "link_config_ack", "ack": "exp-pwr-1", "p": {"link": "lora_heltec", "applied": {"tx_power_dbm": 17}}, "ok": true, "_meta": {"sample_type": "hardware", "collected_at": "2026-07-12T12:03:27Z"}}

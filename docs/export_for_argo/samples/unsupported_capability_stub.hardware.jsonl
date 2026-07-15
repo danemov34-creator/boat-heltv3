@@ -1,0 +1,1 @@
+{"v": 1, "src": "tx", "dst": "nsu", "ts": 25875, "t": "link_config_ack", "ack": "exp-stub-1", "p": {"link": "nrf24_stub", "applied": {}}, "ok": false, "reason": "capability_not_supported", "_meta": {"sample_type": "hardware", "collected_at": "2026-07-12T12:03:27Z"}}

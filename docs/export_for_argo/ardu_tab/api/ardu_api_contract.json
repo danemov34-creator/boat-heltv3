@@ -1,0 +1,91 @@
+{
+  "schema_version": 1,
+  "feature": "commander_ardu_tab",
+  "role": "heltec_cmd",
+  "base_url_example": "http://192.168.4.1",
+  "param_scope_prefixes": [
+    "ARMING",
+    "FRAME",
+    "RC",
+    "RCMAP",
+    "SERIAL",
+    "SERVO"
+  ],
+  "frame_class_values": {
+    "0": "Undefined",
+    "1": "Rover",
+    "2": "Boat",
+    "3": "BalanceBot"
+  },
+  "frame_type_values": {
+    "0": "Undefined",
+    "1": "Omni3",
+    "2": "OmniX",
+    "3": "OmniPlus"
+  },
+  "endpoints": [
+    {
+      "method": "GET",
+      "path": "/api/ardu/status",
+      "description": "Live RC/servo + param fetch progress"
+    },
+    {
+      "method": "POST",
+      "path": "/api/ardu/streams/start",
+      "body": {},
+      "description": "Start RC_CHANNELS and SERVO_OUTPUT_RAW on FC"
+    },
+    {
+      "method": "GET",
+      "path": "/api/ardu/params",
+      "query": { "group": "all|ARMING|FRAME|RC|RCMAP|SERIAL|SERVO" }
+    },
+    {
+      "method": "POST",
+      "path": "/api/ardu/params/fetch",
+      "body": {}
+    },
+    {
+      "method": "POST",
+      "path": "/api/ardu/params/read",
+      "body": { "id": "FRAME_CLASS" }
+    },
+    {
+      "method": "POST",
+      "path": "/api/ardu/params/set",
+      "body": { "id": "FRAME_CLASS", "value": 2, "type": 9 }
+    },
+    {
+      "method": "POST",
+      "path": "/api/ardu/params/save",
+      "body": { "confirm": "SAVE_PARAMS" },
+      "description": "EEPROM write via MAV_CMD_PREFLIGHT_STORAGE"
+    },
+    {
+      "method": "POST",
+      "path": "/api/ardu/radio/apply",
+      "body": {
+        "channels": [{ "ch": 1, "min": 1100, "max": 1900, "trim": 1500 }]
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/ardu/servo/set",
+      "body": {
+        "servo": 1,
+        "pwm": 1500,
+        "confirm": "SERVO_OUTPUT_MOVE"
+      }
+    }
+  ],
+  "suggested_nsu_types_draft": [
+    "ardu_status_req",
+    "ardu_status",
+    "ardu_params_get",
+    "ardu_params",
+    "ardu_param_set",
+    "ardu_param_save",
+    "ardu_radio_apply",
+    "ardu_streams_start"
+  ]
+}

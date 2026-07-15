@@ -1,0 +1,1 @@
+{"v":1,"src":"nsu","dst":"unknown","t":"provision_vehicle_identity","mid":"provision-001","p":{"hardware_uid":"esp32-70af09d38c34","vehicle_id":"BOAT-002","display_name":"Лодка 2","vehicle_type":"boat","assigned_by":"ARGO_NSU"},"_meta":{"sample_type":"synthetic","direction":"nsu_to_tx"}}

@@ -1,0 +1,1 @@
+{"v": 1, "src": "tx", "dst": "nsu", "t": "pong", "ack": "exp-ping-1", "ok": true, "ts": 12579, "p": {"vehicle_id": "BOAT-001", "link": "lora_heltec", "radio_mid": "tx-ping-12117", "rtt_ms": 2462, "rssi": -18, "snr": 12}, "_meta": {"sample_type": "hardware", "collected_at": "2026-07-12T12:03:27Z"}}

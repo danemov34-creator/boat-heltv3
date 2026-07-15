@@ -1,0 +1,1 @@
+{"v":1,"src":"BOAT-002","dst":"nsu","t":"vehicle_status","mid":"status-001","p":{"vehicle_id":"BOAT-002","hardware_uid":"esp32-70af09d38c34","identity_state":"ASSIGNED","mavlink_system_id":1,"flight_controller_detected":true},"_meta":{"sample_type":"synthetic"}}

@@ -1,0 +1,1 @@
+{"v": 1, "src": "tx", "dst": "nsu", "t": "command_rejected", "ack": "unsafe-001", "ok": false, "reason": "control_disabled", "ts": 25992, "p": {"rejected_type": "mc"}}

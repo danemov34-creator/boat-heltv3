@@ -1,0 +1,1 @@
+{"v":1,"src":"BOAT-001","dst":"nsu","t":"vehicle_status","mid":"tx-status-001","ts":15000,"p":{"vehicle_id":"BOAT-001","node_id":"boat-001","uptime_ms":15000,"mock_only":true}}

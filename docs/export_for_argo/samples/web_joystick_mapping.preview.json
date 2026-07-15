@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "mode": "preview_only",
+  "control_enabled": false,
+  "safety_lock": "CONTROL_DISABLED_M18",
+  "controller_type": "xbox",
+  "source": "heltec_default_mapping",
+  "mapping": {
+    "throttle": "right_trigger",
+    "steering": "left_stick_x",
+    "arm": "start+a",
+    "disarm": "back+b",
+    "deadman": "lb",
+    "throttle_deadzone": 0.08,
+    "steering_deadzone": 0.08,
+    "throttle_inverted": false,
+    "steering_inverted": false
+  }
+}

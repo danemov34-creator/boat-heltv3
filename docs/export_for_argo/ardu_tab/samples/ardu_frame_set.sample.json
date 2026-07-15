@@ -1,0 +1,17 @@
+{
+  "set_frame_class_boat": {
+    "method": "POST",
+    "path": "/api/ardu/params/set",
+    "body": { "id": "FRAME_CLASS", "value": 2, "type": 9 }
+  },
+  "save_eeprom": {
+    "method": "POST",
+    "path": "/api/ardu/params/save",
+    "body": { "confirm": "SAVE_PARAMS" }
+  },
+  "read_frame": {
+    "method": "POST",
+    "path": "/api/ardu/params/read",
+    "body": { "id": "FRAME_CLASS" }
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "ok": true,
+  "group": "FRAME",
+  "fetch_active": false,
+  "stored": 186,
+  "fc_total": 1200,
+  "count": 2,
+  "params": [
+    { "id": "FRAME_CLASS", "value": 2, "type": 9, "index": 412 },
+    { "id": "FRAME_TYPE", "value": 0, "type": 9, "index": 413 }
+  ]
+}

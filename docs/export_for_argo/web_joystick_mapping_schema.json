@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Heltec Web Joystick Mapping Preview (M18)",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "mode",
+    "control_enabled",
+    "safety_lock",
+    "controller_type",
+    "mapping"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "type": "integer", "const": 1 },
+    "mode": { "type": "string", "const": "preview_only" },
+    "control_enabled": { "type": "boolean", "const": false },
+    "safety_lock": { "type": "string", "const": "CONTROL_DISABLED_M18" },
+    "controller_type": { "type": "string", "const": "xbox" },
+    "source": { "type": "string" },
+    "vehicle_id": { "type": ["string", "null"] },
+    "hardware_uid": { "type": ["string", "null"] },
+    "storage": { "type": "string", "enum": ["ram", "littlefs"] },
+    "ok": { "type": "boolean" },
+    "message": { "type": "string" },
+    "mapping": {
+      "type": "object",
+      "required": ["throttle", "steering", "arm", "disarm"],
+      "additionalProperties": false,
+      "properties": {
+        "throttle": { "type": "string" },
+        "steering": { "type": "string" },
+        "arm": { "type": "string" },
+        "disarm": { "type": "string" },
+        "deadman": { "type": "string" },
+        "throttle_deadzone": { "type": "number", "minimum": 0, "maximum": 0.95 },
+        "steering_deadzone": { "type": "number", "minimum": 0, "maximum": 0.95 },
+        "throttle_inverted": { "type": "boolean" },
+        "steering_inverted": { "type": "boolean" },
+        "deadman_required": { "type": "boolean" }
+      }
+    },
+    "raw_store_sanitized": { "type": "object" }
+  },
+  "validation_notes": [
+    "reject control_enabled=true → 403 JoystickControlBlockedM18",
+    "reject mode != preview_only → 403",
+    "reject top-level command/throttle/steering/motor/servo/arm/disarm → 403",
+    "mapping.arm / mapping.disarm are combo strings (preview only)"
+  ]
+}

@@ -1,0 +1,747 @@
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  font-family: "Segoe UI", system-ui, sans-serif;
+  background: #0a0e14;
+  color: #e8eef5;
+  line-height: 1.45;
+}
+.brand-header {
+  padding: 1.25rem 1.5rem 1rem;
+  border-bottom: 2px solid #1e4d8c;
+  background: linear-gradient(135deg, #0d1520 0%, #121c2e 50%, #0f1a28 100%);
+  text-align: center;
+}
+.brand-title {
+  font-size: 2.4rem;
+  font-weight: 800;
+  letter-spacing: 0.35em;
+  color: #5eb3ff;
+  text-shadow: 0 0 24px rgba(94, 179, 255, 0.35);
+  margin-bottom: 0.35rem;
+}
+.brand-subtitle {
+  font-size: 0.95rem;
+  color: #9cb4d0;
+  max-width: 520px;
+  margin: 0 auto 0.75rem;
+}
+.brand-gateway {
+  font-size: 1.05rem;
+  font-weight: 600;
+  color: #c8daf0;
+  margin-top: 0.5rem;
+}
+.brand-gateway-en {
+  font-size: 0.8rem;
+  color: #6b8299;
+  margin-bottom: 0.35rem;
+}
+.brand-version {
+  font-size: 0.85rem;
+  color: #58a6ff;
+  font-weight: 600;
+}
+nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  padding: 0.65rem 0.75rem;
+  background: #111820;
+  border-bottom: 1px solid #2a3544;
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+nav button.tab {
+  background: #1a2330;
+  border: 1px solid #2f3d4f;
+  color: #b8c9dc;
+  padding: 0.45rem 0.7rem;
+  border-radius: 6px;
+  font-size: 0.78rem;
+}
+nav button.tab.active,
+nav button.tab:hover {
+  background: #1a5fb4;
+  border-color: #388bfd;
+  color: #fff;
+}
+#app-root,
+#tab-content {
+  display: block;
+  min-height: 200px;
+  padding: 1rem 1rem 2.5rem;
+  max-width: 960px;
+  margin: 0 auto;
+}
+button, input, select, textarea { pointer-events: auto; }
+button {
+  cursor: pointer;
+  touch-action: manipulation;
+  font-size: 0.9rem;
+}
+.hidden { display: none !important; }
+#js-error {
+  background: #5b1111;
+  color: #fff;
+  padding: 12px;
+  margin: 12px;
+  border: 1px solid #ff5555;
+}
+.card {
+  background: #141c28;
+  border: 1px solid #2a3848;
+  border-radius: 10px;
+  padding: 1rem 1.1rem;
+  margin-bottom: 1rem;
+}
+.card h2, .card h3 {
+  margin: 0 0 0.85rem;
+  font-size: 1rem;
+  color: #6eb3ff;
+  font-weight: 600;
+}
+.status-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  padding: 0.35rem 0;
+  border-bottom: 1px solid #1e2a38;
+  font-size: 0.9rem;
+}
+.status-row:last-child { border-bottom: none; }
+.status-row .label { color: #8b9cb0; }
+.status-row .value { font-weight: 500; text-align: right; max-width: 60%; }
+.badge {
+  display: inline-block;
+  padding: 0.15rem 0.5rem;
+  border-radius: 4px;
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+.badge-ok { background: #1a3d2a; color: #3fb950; }
+.badge-warn { background: #3d2e1a; color: #f0883e; }
+.badge-muted { background: #252d38; color: #8b949e; }
+.btn-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}
+button[data-action], button.action {
+  background: #1f6feb;
+  border: none;
+  color: #fff;
+  padding: 0.5rem 0.85rem;
+  border-radius: 6px;
+}
+button[data-action].secondary {
+  background: #30363d;
+  border: 1px solid #484f58;
+}
+.empty-state {
+  text-align: center;
+  padding: 2rem 1rem;
+  color: #8b9cb0;
+}
+.warn {
+  color: #f0883e;
+  font-size: 0.85rem;
+  margin: 0.5rem 0;
+}
+.danger-banner {
+  background: #3a1214;
+  border: 1px solid #b62324;
+  color: #ffb4b4;
+  padding: 0.75rem 1rem;
+  border-radius: 8px;
+  font-weight: 600;
+}
+label.check {
+  display: block;
+  margin: 0.35rem 0;
+  color: #c8daf0;
+  font-size: 0.9rem;
+}
+label.check input {
+  margin-right: 0.45rem;
+}
+button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+pre.log {
+  background: #0c1118;
+  padding: 0.75rem;
+  border-radius: 6px;
+  max-height: 420px;
+  overflow: auto;
+  font-size: 0.75rem;
+  white-space: pre-wrap;
+  margin: 0;
+}
+.json-details {
+  margin-top: 0.75rem;
+  border: 1px dashed #2f3d4f;
+  border-radius: 6px;
+  padding: 0.5rem 0.75rem;
+}
+.json-details summary {
+  cursor: pointer;
+  color: #8b9cb0;
+  font-size: 0.85rem;
+}
+.json-details pre {
+  margin: 0.5rem 0 0;
+  font-size: 0.72rem;
+  max-height: 240px;
+  overflow: auto;
+  background: #0c1118;
+  padding: 0.5rem;
+  border-radius: 4px;
+}
+.raw-hex {
+  background: #0c1118;
+  border: 1px solid #2f3d4f;
+  border-radius: 6px;
+  padding: 0.5rem 0.65rem;
+  margin: 0.35rem 0 0;
+  font-size: 0.72rem;
+  font-family: Consolas, "Courier New", monospace;
+  white-space: pre-wrap;
+  word-break: break-all;
+  max-height: 120px;
+  overflow: auto;
+}
+.toast {
+  position: fixed;
+  bottom: 1rem;
+  left: 50%;
+  transform: translateX(-50%);
+  background: #1a5fb4;
+  color: #fff;
+  padding: 0.65rem 1rem;
+  border-radius: 8px;
+  z-index: 100;
+  font-size: 0.9rem;
+}
+.hint {
+  color: #8b9cb0;
+  font-size: 0.82rem;
+  margin: 0.5rem 0 0;
+  line-height: 1.4;
+}
+.danger,
+button.danger {
+  background: #b62324 !important;
+  border-color: #ff5555 !important;
+  color: #fff !important;
+}
+button.danger:hover {
+  background: #da3633 !important;
+}
+.data-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.85rem;
+  margin-top: 0.25rem;
+}
+.data-table th,
+.data-table td {
+  padding: 0.45rem 0.5rem;
+  border-bottom: 1px solid #1e2a38;
+  text-align: left;
+}
+.data-table th {
+  color: #8b9cb0;
+  font-weight: 600;
+  font-size: 0.78rem;
+}
+.log-line {
+  font-size: 0.78rem;
+  padding: 0.25rem 0;
+  border-bottom: 1px solid #1a2330;
+  font-family: Consolas, "Courier New", monospace;
+}
+.card label {
+  display: block;
+  margin: 0.65rem 0;
+  font-size: 0.88rem;
+  color: #b8c9dc;
+}
+.card label input[type="range"] {
+  width: 100%;
+  margin: 0.35rem 0;
+  accent-color: #388bfd;
+}
+.card label span {
+  display: inline-block;
+  min-width: 3rem;
+  text-align: right;
+  font-weight: 600;
+  color: #58a6ff;
+}
+.form-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+  margin: 0.45rem 0;
+  font-size: 0.88rem;
+  color: #b8c9dc;
+}
+.form-row label { margin: 0; flex: 0 0 40%; }
+.form-row select,
+.form-row input[type="text"],
+.form-row input[type="number"] {
+  flex: 1;
+  background: #0c1118;
+  border: 1px solid #2f3d4f;
+  color: #e8eef5;
+  border-radius: 6px;
+  padding: 0.35rem 0.5rem;
+}
+.joy-json {
+  width: 100%;
+  margin-top: 0.75rem;
+  background: #0c1118;
+  border: 1px solid #2f3d4f;
+  color: #c8daf0;
+  border-radius: 6px;
+  padding: 0.5rem;
+  font-size: 0.75rem;
+}
+.joy-viz { display: flex; flex-direction: column; gap: 0.75rem; align-items: center; }
+.joy-svg { max-width: 100%; height: auto; border-radius: 8px; background: #f4f5f7; }
+.joy-btns { display: flex; flex-wrap: wrap; gap: 0.35rem; justify-content: center; }
+.joy-chip {
+  display: inline-block;
+  min-width: 2.4rem;
+  text-align: center;
+  padding: 0.3rem 0.45rem;
+  border-radius: 6px;
+  background: #252d38;
+  color: #8b949e;
+  font-size: 0.78rem;
+  font-weight: 700;
+  border: 1px solid #2f3d4f;
+}
+.joy-chip.joy-active {
+  background: #1a5fb4;
+  color: #fff;
+  border-color: #58a6ff;
+}
+.joy-sticks { display: flex; gap: 1.5rem; }
+.joy-stick-pad {
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+  border: 1px solid #2f3d4f;
+  background: #0c1118;
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding-bottom: 4px;
+  color: #8b9cb0;
+  font-size: 0.7rem;
+}
+.joy-stick-dot {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 16px;
+  height: 16px;
+  margin: -8px 0 0 -8px;
+  border-radius: 50%;
+  background: #58a6ff;
+}
+.joy-axis-row {
+  display: grid;
+  grid-template-columns: 2rem 4.5rem 1fr;
+  gap: 0.5rem;
+  align-items: center;
+  margin: 0.35rem 0;
+  font-size: 0.85rem;
+}
+.joy-bar {
+  height: 8px;
+  background: #0c1118;
+  border: 1px solid #2f3d4f;
+  border-radius: 4px;
+  overflow: hidden;
+}
+.joy-bar-fill {
+  height: 100%;
+  width: 50%;
+  background: #1f6feb;
+}
+.ardu-subtabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin: 0.5rem 0 1rem;
+}
+.ardu-sub {
+  background: #1a2330;
+  border: 1px solid #2f3d4f;
+  color: #b8c9dc;
+  padding: 0.4rem 0.65rem;
+  border-radius: 6px;
+  font-size: 0.78rem;
+}
+.ardu-sub.active {
+  background: #1a5fb4;
+  border-color: #388bfd;
+  color: #fff;
+}
+.ardu-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-bottom: 0.75rem;
+}
+.ardu-status {
+  font-size: 0.8rem;
+  color: #8b9cb0;
+  margin-bottom: 0.75rem;
+}
+.ardu-ch {
+  margin: 0.45rem 0;
+}
+.ardu-ch-lab {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.82rem;
+  margin-bottom: 0.2rem;
+  color: #c8daf0;
+}
+.ardu-ch-val {
+  color: #58a6ff;
+  font-variant-numeric: tabular-nums;
+}
+.ardu-bar {
+  height: 14px;
+  background: #0c1118;
+  border: 1px solid #2f3d4f;
+  border-radius: 4px;
+  overflow: hidden;
+}
+.ardu-bar-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #1f6feb, #3fb950);
+}
+.ardu-cap {
+  font-size: 0.72rem;
+  color: #8b9cb0;
+  margin-top: 0.15rem;
+}
+.mp-btn-green {
+  background: #2ea043 !important;
+  border: none;
+  color: #fff !important;
+  padding: 0.55rem 1.1rem;
+  border-radius: 6px;
+  font-weight: 600;
+}
+.mp-radio-layout {
+  max-width: 720px;
+  margin: 0.5rem auto 1rem;
+}
+.mp-radio-top,
+.mp-radio-bottom {
+  margin: 0.35rem 0;
+}
+.mp-radio-mid {
+  display: grid;
+  grid-template-columns: 110px 1fr 110px;
+  gap: 0.75rem;
+  align-items: stretch;
+  min-height: 220px;
+}
+.mp-radio-extras {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.4rem;
+  align-content: start;
+}
+.mp-radio-box {
+  background: #121a26;
+  border: 1px solid #2f3d4f;
+  border-radius: 4px;
+  padding: 0.35rem 0.45rem;
+}
+.mp-radio-box-lab {
+  font-size: 0.78rem;
+  color: #c8daf0;
+  margin-bottom: 0.25rem;
+}
+.mp-stick-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.82rem;
+  color: #e8eef5;
+  margin-bottom: 0.25rem;
+  flex-wrap: wrap;
+}
+.mp-rev {
+  font-size: 0.75rem;
+  color: #9cb4d0;
+  white-space: nowrap;
+}
+.mp-bar-h {
+  height: 16px;
+  background: #0c1118;
+  border: 1px solid #3d4f66;
+  border-radius: 2px;
+  overflow: hidden;
+}
+.mp-bar-small {
+  height: 10px;
+}
+.mp-bar-fill {
+  height: 100%;
+  background: #3fb950;
+}
+.mp-stick-v {
+  display: flex;
+  flex-direction: column;
+}
+.mp-stick-v .mp-stick-head {
+  flex-direction: column;
+  align-items: flex-start;
+}
+.mp-bar-v {
+  flex: 1;
+  min-height: 160px;
+  width: 28px;
+  margin: 0.35rem auto 0;
+  background: #0c1118;
+  border: 1px solid #3d4f66;
+  border-radius: 2px;
+  position: relative;
+  overflow: hidden;
+}
+.mp-bar-fill-v {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: #3fb950;
+}
+.mp-radio-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  justify-content: center;
+  margin-top: 1rem;
+}
+.mp-servo-wrap {
+  overflow: auto;
+  max-height: 70vh;
+  border: 1px solid #2a3848;
+  border-radius: 8px;
+}
+.mp-servo-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8rem;
+  min-width: 720px;
+}
+.mp-servo-table th,
+.mp-servo-table td {
+  border-bottom: 1px solid #1e2a38;
+  padding: 0.35rem 0.4rem;
+  vertical-align: middle;
+}
+.mp-servo-table th {
+  background: #152033;
+  color: #9cb4d0;
+  font-weight: 600;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+.mp-servo-pos {
+  min-width: 120px;
+}
+.mp-servo-pos-val {
+  font-variant-numeric: tabular-nums;
+  margin-bottom: 0.15rem;
+}
+.mp-center {
+  text-align: center;
+}
+.mp-servo-table select,
+.mp-servo-table input[type="number"] {
+  width: 100%;
+  min-width: 4.5rem;
+  background: #141c28;
+  border: 1px solid #2f3d4f;
+  color: #e8eef5;
+  border-radius: 4px;
+  padding: 0.25rem 0.3rem;
+}
+.mp-servo-table select {
+  min-width: 8rem;
+}
+.mp-frame-section {
+  margin-top: 0.75rem;
+}
+.mp-frame-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 0.6rem;
+}
+.mp-frame-card {
+  background: #121a26;
+  border: 2px solid #2f3d4f;
+  border-radius: 8px;
+  padding: 0.85rem 0.6rem;
+  color: #c8daf0;
+  text-align: center;
+}
+.mp-frame-card.active {
+  border-color: #3fb950;
+  background: #14301c;
+  color: #fff;
+  box-shadow: 0 0 0 1px #3fb95055;
+}
+.mp-frame-val {
+  font-size: 1.4rem;
+  font-weight: 700;
+  color: #58a6ff;
+  margin-bottom: 0.25rem;
+}
+.mp-frame-card.active .mp-frame-val {
+  color: #3fb950;
+}
+.mp-frame-lab {
+  font-size: 0.85rem;
+}
+@media (max-width: 700px) {
+  .mp-radio-mid {
+    grid-template-columns: 1fr;
+  }
+  .mp-bar-v {
+    min-height: 80px;
+    width: 100%;
+    height: 80px;
+  }
+  .mp-bar-fill-v {
+    height: auto !important;
+    width: var(--pct, 50%);
+    top: 0;
+    bottom: 0;
+  }
+}
+.ardu-servo-tools {
+  display: none;
+}
+.ardu-param-list {
+  max-height: 60vh;
+  overflow: auto;
+  border: 1px solid #2a3848;
+  border-radius: 8px;
+  padding: 0.35rem 0.5rem;
+  background: #0c1118;
+}
+.ardu-param-tree {
+  max-height: 65vh;
+  overflow: auto;
+  border: 1px solid #2a3848;
+  border-radius: 8px;
+  background: #0c1118;
+  padding: 0.25rem 0;
+}
+.ardu-tree-group {
+  border-bottom: 1px solid #1a2430;
+}
+.ardu-tree-toggle {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 1.4rem 1fr auto;
+  gap: 0.4rem;
+  align-items: center;
+  text-align: left;
+  background: transparent;
+  border: none;
+  color: #c8daf0;
+  padding: 0.45rem 0.65rem;
+  font-size: 0.88rem;
+  border-radius: 0;
+}
+.ardu-tree-toggle:hover {
+  background: #152033;
+}
+.ardu-tree-group.open > .ardu-tree-toggle {
+  background: #152a40;
+  color: #fff;
+}
+.ardu-plus {
+  display: inline-flex;
+  width: 1.1rem;
+  height: 1.1rem;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid #3d4f66;
+  border-radius: 3px;
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: #9ecbff;
+  background: #121a26;
+}
+.ardu-tree-name {
+  font-family: ui-monospace, Consolas, monospace;
+  font-weight: 600;
+}
+.ardu-tree-count {
+  color: #6b8299;
+  font-size: 0.75rem;
+}
+.ardu-tree-children {
+  padding: 0.15rem 0.5rem 0.45rem 1.6rem;
+  background: #0a1018;
+}
+.ardu-search-row {
+  margin: 0.5rem 0;
+}
+.ardu-search-row input {
+  width: 100%;
+  background: #141c28;
+  border: 1px solid #2f3d4f;
+  color: #e8eef5;
+  border-radius: 6px;
+  padding: 0.45rem 0.65rem;
+}
+.ardu-param-row {
+  display: grid;
+  grid-template-columns: minmax(7rem, 1.2fr) minmax(5rem, 0.8fr) auto;
+  gap: 0.4rem;
+  align-items: center;
+  padding: 0.3rem 0;
+  border-bottom: 1px solid #1e2a38;
+  font-size: 0.82rem;
+}
+.ardu-param-id {
+  color: #9ecbff;
+  font-family: ui-monospace, Consolas, monospace;
+  word-break: break-all;
+}
+.ardu-param-row input[type="number"] {
+  width: 100%;
+  background: #141c28;
+  border: 1px solid #2f3d4f;
+  color: #e8eef5;
+  border-radius: 4px;
+  padding: 0.3rem 0.4rem;
+}
+@media (max-width: 600px) {
+  .brand-title { font-size: 1.75rem; letter-spacing: 0.2em; }
+  nav button.tab { font-size: 0.72rem; padding: 0.4rem 0.5rem; }
+  .status-row .value { max-width: 55%; font-size: 0.85rem; }
+  .ardu-param-row { grid-template-columns: 1fr; }
+}

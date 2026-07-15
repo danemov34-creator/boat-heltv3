@@ -1,0 +1,1 @@
+{"v": 1, "src": "tx", "dst": "nsu", "t": "tx_heartbeat", "ack": "exp-hb-1", "ts": 9111, "p": {"tx_id": "TX-001", "operation_mode": "GATEWAY_NSU", "safe_mode": false, "range_test_active": false, "policy_mode": "AUTO", "active_link": "lora_heltec"}}

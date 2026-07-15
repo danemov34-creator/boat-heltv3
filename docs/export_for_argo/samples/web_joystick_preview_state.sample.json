@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "mode": "preview_only",
+  "control_enabled": false,
+  "safety_lock": "CONTROL_DISABLED_M18",
+  "preview": {
+    "throttle_preview": 0.0,
+    "steering_preview": 0.0,
+    "arm_preview": false,
+    "disarm_preview": false,
+    "deadman_active": false
+  },
+  "reason": "Preview only. No command is sent to vehicle."
+}

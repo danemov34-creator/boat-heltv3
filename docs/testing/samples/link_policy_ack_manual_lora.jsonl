@@ -1,0 +1,1 @@
+{"v": 1, "src": "tx", "dst": "nsu", "ts": 2855, "t": "link_policy_ack", "ack": "acc-pol-1", "ok": true, "p": {"mode": "AUTO", "active_link": "lora_heltec"}}

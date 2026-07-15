@@ -1,0 +1,303 @@
+{
+  "schema_version": 1,
+  "export_task": "M.HELTec.CONTROL.INVENTORY.0",
+  "firmware_version": "0.3.0-heltec",
+  "control_enabled": false,
+  "runtime_control_enabled": false,
+  "m19_control_enabled": false,
+  "vehicle_type": "boat",
+  "notes": [
+    "Physical actuators owned by ArduPilot on SpeedyBee F405 V3.",
+    "Heltec Commander is flight_controller_bridge + local bench only.",
+    "NAV WROOM is telemetry-only (no actuators).",
+    "LoRa mc / NSU / TX12 paths do not drive motor or rudder.",
+    "ArduPilot SERVO_FUNCTION channel mapping not pinned in boat-heltec repo — defaults use servo=1 / motor=1 for bench."
+  ],
+  "boards": [
+    {
+      "board_name": "Heltec WiFi LoRa 32 V3",
+      "role": "commander",
+      "also_roles": ["flight_controller_bridge"],
+      "firmware_name": "boat-heltec-cmd",
+      "firmware_version": "0.3.0-heltec",
+      "hardware_uid": "runtime_from_identity_nvs",
+      "connection_to_cmd_tx": "LoRa SX1262 JSON Lines v0.3 (vehicle ↔ gateway)",
+      "connection_to_flight_controller": {
+        "present": true,
+        "interface": "UART MAVLink2",
+        "cmd_tx_gpio": 20,
+        "cmd_rx_gpio": 19,
+        "baud": 57600,
+        "fc_port": "SpeedyBee UART3 (R3/T3)",
+        "fc_params": ["SERIAL3_PROTOCOL=2", "SERIAL3_BAUD=57"]
+      }
+    },
+    {
+      "board_name": "SpeedyBee F405 V3 (ArduPilot)",
+      "role": "actuator_controller",
+      "also_roles": ["esc_controller"],
+      "firmware_name": "ArduPilot (vehicle FW — version on FC)",
+      "firmware_version": "unknown_read_from_fc_heartbeat_autopilot_id",
+      "hardware_uid": "not_exported_by_heltec",
+      "connection_to_cmd_tx": "via Heltec Commander UART bridge only",
+      "connection_to_flight_controller": null,
+      "owns_physical_outputs": true
+    },
+    {
+      "board_name": "Heltec WiFi LoRa 32 V3 (TX Gateway)",
+      "role": "gateway",
+      "firmware_name": "boat-heltec-tx",
+      "firmware_version": "0.3.0-heltec",
+      "connection_to_cmd_tx": "USB CDC JSON Lines to NSU + LoRa to CMD",
+      "controls_actuators": false
+    },
+    {
+      "board_name": "ESP32 WROOM NAV",
+      "role": "navigation_telemetry",
+      "firmware_name": "esp32-nav",
+      "firmware_version": "esp32-nav-v0.5-imu",
+      "connection_to_cmd_tx": "NavBus UART JSON Lines TX GPIO25 → CMD GPIO33",
+      "controls_actuators": false
+    }
+  ],
+  "actuators": [
+    {
+      "id": "rudder_servo",
+      "present": true,
+      "driven_by": "ardupilot_servo_output",
+      "bench_path": "MAV_CMD_DO_SET_SERVO",
+      "notes": "Physical SERVO_FUNCTION assignment not confirmed in repo"
+    },
+    {
+      "id": "motor_esc",
+      "present": true,
+      "driven_by": "ardupilot_motor_output",
+      "bench_path": "MAV_CMD_DO_MOTOR_TEST",
+      "notes": "Throttle percent test; not RC override"
+    },
+    {
+      "id": "relay_power_switch",
+      "present": false,
+      "status": "not_available"
+    },
+    {
+      "id": "emergency_stop_input",
+      "present": false,
+      "status": "not_available",
+      "operator_power_kill": "physical_operator_checklist_only"
+    },
+    {
+      "id": "buzzer_led_status",
+      "present": "partial",
+      "status": "planned",
+      "notes": "CMD OLED / LEDs exist; not actuator feedback"
+    }
+  ],
+  "control_interfaces": [
+    {
+      "interface": "MAVLink2",
+      "used": true,
+      "path": "CMD UART1 GPIO20/19 ↔ SpeedyBee UART3",
+      "commands_today": ["telemetry_rx", "COMMAND_LONG DO_SET_SERVO bench", "COMMAND_LONG DO_MOTOR_TEST bench"]
+    },
+    {
+      "interface": "UART",
+      "used": true,
+      "paths": ["FC MAVLink", "NavBus", "GPS UART on CMD optional"]
+    },
+    {
+      "interface": "PWM",
+      "used": true,
+      "owner": "flight_controller_not_heltec",
+      "heltec_direct_pwm": false
+    },
+    {
+      "interface": "I2C",
+      "used": false,
+      "for_control": false,
+      "notes": "OLED on CMD; Troyka on NAV — not actuators"
+    },
+    {
+      "interface": "CAN",
+      "used": false
+    },
+    {
+      "interface": "GPIO",
+      "used": false,
+      "for_control": false
+    },
+    {
+      "interface": "LoRa",
+      "used": true,
+      "for_actuator_control": false,
+      "notes": "mc/manual_control mock_only or rejected"
+    }
+  ],
+  "control_channels": [
+    {
+      "channel_id": "steering",
+      "physical_output": "mavlink_do_set_servo_default_1",
+      "actuator_type": "rudder",
+      "signal_type": "pwm_us",
+      "min_value": 1300,
+      "neutral_value": 1500,
+      "max_value": 1700,
+      "safe_value": 1500,
+      "dry_test_min": 1400,
+      "dry_test_max": 1600,
+      "inverted": false,
+      "update_rate_limit_hz": 10,
+      "timeout_ms": 300,
+      "failsafe_action": "neutral",
+      "confirm_required": "RUDDER_BENCH_NO_HANDS",
+      "runtime_from_argo": false,
+      "notes": "Hard range from bench_actuator_config.h; soft UI 1400..1600. Output instance default 1 — confirm on FC."
+    },
+    {
+      "channel_id": "throttle",
+      "physical_output": "mavlink_do_motor_test_default_1",
+      "actuator_type": "motor",
+      "signal_type": "normalized_percent",
+      "min_value": 0,
+      "neutral_value": 0,
+      "max_value": 100,
+      "safe_value": 0,
+      "dry_test_min": 0,
+      "dry_test_max": 10,
+      "default_dry_test": 5,
+      "inverted": false,
+      "update_rate_limit_hz": 5,
+      "timeout_ms": 3000,
+      "failsafe_action": "stop",
+      "confirm_required": "MOTOR_BENCH_PROP_REMOVED",
+      "runtime_from_argo": false,
+      "notes": "MAV_CMD_DO_MOTOR_TEST percent; hard max 10%, max duration 3000 ms. Not continuous RC throttle."
+    },
+    {
+      "channel_id": "arm",
+      "physical_output": "mavlink_heartbeat_armed_bit",
+      "actuator_type": "command",
+      "signal_type": "boolean",
+      "min_value": 0,
+      "neutral_value": 0,
+      "max_value": 1,
+      "safe_value": 0,
+      "dry_test_min": 0,
+      "dry_test_max": 0,
+      "inverted": false,
+      "timeout_ms": 3000,
+      "failsafe_action": "disarm_not_commanded_by_heltec",
+      "runtime_from_argo": false,
+      "command_implemented": false,
+      "notes": "STATE READ ONLY from FC HEARTBEAT base_mode bit7. No ARM command from Heltec/NSU."
+    },
+    {
+      "channel_id": "disarm",
+      "physical_output": "mavlink_heartbeat_armed_bit",
+      "actuator_type": "command",
+      "signal_type": "boolean",
+      "min_value": 0,
+      "neutral_value": 1,
+      "max_value": 1,
+      "safe_value": 1,
+      "dry_test_min": 0,
+      "dry_test_max": 0,
+      "inverted": false,
+      "timeout_ms": 3000,
+      "failsafe_action": "n/a",
+      "runtime_from_argo": false,
+      "command_implemented": false,
+      "notes": "DISARM not sent by Heltec. Desired failsafe for M19 will stop motor + neutral rudder; FC disarm TBD."
+    },
+    {
+      "channel_id": "stop",
+      "physical_output": "software_flag_mock_plus_bench_kill",
+      "actuator_type": "safety",
+      "signal_type": "boolean",
+      "min_value": 0,
+      "neutral_value": 1,
+      "max_value": 1,
+      "safe_value": 1,
+      "dry_test_min": 1,
+      "dry_test_max": 1,
+      "inverted": false,
+      "timeout_ms": 1500,
+      "failsafe_action": "stop",
+      "runtime_from_argo": false,
+      "notes": "LoRa stop_control clears mock mc counters only. Bench kill local Web API only (trim servo + motor test 0%)."
+    }
+  ],
+  "arming": {
+    "supported": true,
+    "source": "flight_controller",
+    "read_state_method": "mavlink_heartbeat",
+    "states": ["armed", "disarmed", "unknown"],
+    "unknown_when": "fc_not_connected_or_heartbeat_timeout_gt_3000ms",
+    "required_before_motor": true,
+    "required_before_motor_enforced_by_heltec": false,
+    "disarm_on_timeout": false,
+    "disarm_on_link_loss": false,
+    "disarm_on_estop": false,
+    "arm_command_from_argo": false,
+    "arm_command_from_cmd": false,
+    "notes": "Heltec bench does not require armed=true before DO_MOTOR_TEST; ArduPilot may deny. Heltec must not send ARM/DISARM today."
+  },
+  "safety": {
+    "control_allowed_default": false,
+    "requires_operator_confirm": true,
+    "requires_passport_assigned": true,
+    "requires_known_vehicle_resume": true,
+    "requires_link_quality_minimum": true,
+    "min_link_health_score": 30,
+    "requires_battery_minimum": false,
+    "min_battery_voltage": null,
+    "watchdog_timeout_ms": 300,
+    "command_timeout_ms": 1500,
+    "tx_lost_timeout_ms": 3000,
+    "fc_heartbeat_timeout_ms": 3000,
+    "failsafe_on_timeout": ["neutral_rudder", "stop_motor"],
+    "failsafe_on_link_loss": ["stop_motor", "neutral_rudder"],
+    "failsafe_disarm_planned": true,
+    "estop_available": false,
+    "estop_source": "none",
+    "manual_override_available": false,
+    "bench_only_paths": ["cmd_web_ui_/api/bench/*"],
+    "rejected_paths": ["lora_mc", "nsu_manual_control", "tx12", "nav"]
+  },
+  "control_status_telemetry": {
+    "control_block_online": {"status": "available", "source": "fc.connected || commander_online"},
+    "last_control_heartbeat_ms": {"status": "available", "source": "fc.heartbeat_age_ms"},
+    "armed_state": {"status": "available", "source": "fc.armed"},
+    "failsafe_state": {"status": "partial", "source": "cmd.tx_lost_failsafe"},
+    "estop_state": {"status": "not_available"},
+    "motor_enabled": {"status": "planned", "notes": "not exported as continuous enable flag"},
+    "rudder_enabled": {"status": "planned"},
+    "control_owner": {"status": "available", "value_today": "NONE", "notes": "GATEWAY_NSU / no runtime owner"},
+    "command_timeout_ms": {"status": "available", "value": 1500},
+    "last_command_age_ms": {"status": "partial", "source": "mock_mc_only"},
+    "rudder_current_value": {"status": "not_available"},
+    "throttle_current_value": {"status": "not_available"},
+    "rudder_target_value": {"status": "partial", "source": "bench_local_only"},
+    "throttle_target_value": {"status": "partial", "source": "bench_local_only"},
+    "battery_voltage": {"status": "available", "source": "fc.battery_voltage_v"},
+    "battery_current": {"status": "available", "source": "fc.battery_current_a"},
+    "link_health_score": {"status": "available", "source": "protocol.link_health_score"}
+  },
+  "joystick_mapping_recommendation": {
+    "throttle_axis": "right_trigger",
+    "steering_axis": "left_stick_x",
+    "arm_button_combo": "Start+A",
+    "disarm_button_combo": "Back+B",
+    "deadzone": 0.08,
+    "throttle_curve": "linear",
+    "steering_curve": "linear",
+    "require_deadman": true,
+    "suggested_deadman_button": "LB",
+    "preview_only_until_m19": true
+  },
+  "read_only_messages": {
+    "nsu_to_boat": ["request_control_block_inventory", "request_control_status"],
+    "boat_to_nsu": ["control_block_inventory", "control_status_snapshot"],
+    "side_effects": "none"
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "name": "argo-common",
+  "version": "0.1.0",
+  "description": "Shared ARGO UI helpers for Heltec LoRa boards",
+  "frameworks": "arduino",
+  "platforms": "espressif32",
+  "dependencies": {
+    "thingpulse/ESP8266 and ESP32 OLED driver for SSD1306 displays": "^4.6.1"
+  }
+}

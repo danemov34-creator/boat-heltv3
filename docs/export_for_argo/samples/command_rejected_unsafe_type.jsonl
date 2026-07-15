@@ -1,0 +1,1 @@
+{"v":1,"src":"tx","dst":"nsu","t":"command_rejected","ack":"unsafe-throttle-001","ok":false,"reason":"control_disabled","ts":5000,"p":{}}

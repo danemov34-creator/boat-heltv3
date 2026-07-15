@@ -1,0 +1,1 @@
+{"v":1,"src":"unknown","dst":"nsu","t":"passport_snapshot","mid":"passport-unknown-001","ack":"req-passport-unknown-001","p":{"schema_version":1,"vehicle_id":null,"identity_state":"UNASSIGNED","hardware_uid":"esp32-70af09d38c34","vehicle_type":"boat","capabilities":{"passport":true,"identity_provisioning":true,"manual_control":false}},"_meta":{"sample_type":"synthetic"}}

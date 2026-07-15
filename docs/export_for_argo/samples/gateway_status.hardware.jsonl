@@ -1,0 +1,1 @@
+{"v": 1, "src": "tx", "dst": "nsu", "t": "gateway_status", "mid": "tx-status-2485", "ts": 2485, "p": {"gateway_id": "TX-001", "uptime_ms": 2257, "policy_mode": "AUTO", "active_link": "lora_heltec", "links_available": 0, "fleet_seen": 0, "safe_mode": false, "range_test_active": false}, "_meta": {"sample_type": "hardware", "collected_at": "2026-07-12T11:24:01Z"}}

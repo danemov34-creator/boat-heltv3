@@ -1,0 +1,1 @@
+{"v":1,"src":"pico2","dst":"cmd","t":"pico_sensor_status","mid":"pico-sensors-002","p":{"node_id":"PICO2-SENSOR-001","sensors":{"magnetometer":{"present":false,"source":"pico2_i2c","model":"MLX90393","module":"CJMCU-90393","ok":false,"status":"not_detected","used_for_heading":false,"used_for_control":false}}},"_meta":{"sample_type":"synthetic"}}

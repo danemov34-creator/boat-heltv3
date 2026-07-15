@@ -1,0 +1,20 @@
+{
+  "ok": true,
+  "fc_connected": true,
+  "armed": false,
+  "params_fetch_active": false,
+  "params_stored": 186,
+  "params_fc_total": 1200,
+  "params_fc_seen": 1200,
+  "params_capacity": 420,
+  "rc_age_ms": 120,
+  "servo_age_ms": 110,
+  "rc_rssi": 255,
+  "rc_count": 8,
+  "rc": [1500, 1498, 1100, 1502, 1000, 1000, 1000, 2000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+  "servo": [1500, 1500, 1000, 1500, 1500, 1500, 1500, 1500, 1500, 1500, 1500, 1500, 1500, 1500, 1500, 1500],
+  "servo_port": 0,
+  "last_error": "",
+  "last_status_text": "",
+  "scope": "ARMING,FRAME,RC1-16,RCMAP,RC,SERIAL0-6,SERIAL,SERVO1-16,SERVO"
+}

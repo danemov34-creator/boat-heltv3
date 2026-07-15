@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>А.Р.Г.О. — Передатчик Heltec</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="brand-header">
+    <div class="brand-title">А.Р.Г.О.</div>
+    <div class="brand-subtitle">Heltec LoRa v0.3 — Передатчик</div>
+    <div class="brand-version" id="fw-version">загрузка…</div>
+  </header>
+  <nav id="tabs">
+    <button type="button" class="tab active" data-tab="main">Главная</button>
+    <button type="button" class="tab" data-tab="polygon">Тестовый полигон</button>
+    <button type="button" class="tab" data-tab="joystick">Джойстик</button>
+    <button type="button" class="tab" data-tab="gateway">Шлюз НСУ</button>
+    <button type="button" class="tab" data-tab="fleet">Флот</button>
+    <button type="button" class="tab" data-tab="links">Связь</button>
+    <button type="button" class="tab" data-tab="protocol">Протокол</button>
+    <button type="button" class="tab" data-tab="range">Дальностный тест</button>
+    <button type="button" class="tab" data-tab="diag">Диагностика</button>
+    <button type="button" class="tab" data-tab="raw">RAW JSON</button>
+    <button type="button" class="tab" data-tab="settings">Настройки</button>
+    <button type="button" class="tab" data-tab="logs">Логи</button>
+  </nav>
+  <div id="app-root"><div id="tab-content"></div></div>
+  <div id="toast" class="toast hidden"></div>
+  <script src="/joystick_preview.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

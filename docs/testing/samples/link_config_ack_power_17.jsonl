@@ -1,0 +1,1 @@
+{"v": 1, "src": "tx", "dst": "nsu", "ts": 26545, "t": "link_config_ack", "ack": "acc-pwr-1", "p": {"link": "", "applied": {}}, "ok": false, "reason": "unknown_target"}
