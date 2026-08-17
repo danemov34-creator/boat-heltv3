@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "provision_vehicle_identity.schema.json",
+  "title": "provision_vehicle_identity",
+  "description": "NSU/ARGO → BOAT/COMMANDER identity-only provision (M18). No SYSID rewrite. No control.",
+  "type": "object",
+  "required": ["v", "t", "p"],
+  "properties": {
+    "v": { "const": 1 },
+    "t": { "const": "provision_vehicle_identity" },
+    "mid": { "type": "string" },
+    "p": {
+      "type": "object",
+      "required": ["hardware_uid", "vehicle_id", "operator_confirmed"],
+      "properties": {
+        "hardware_uid": { "type": "string", "minLength": 1 },
+        "vehicle_id": { "type": "string", "pattern": "^(BOAT|ROVER|DRONE|FPV|PLANE|VEH|GATEWAY|PAYLOAD)-[0-9]{3}$" },
+        "display_name": { "type": "string" },
+        "vehicle_type": { "type": "string" },
+        "assigned_by": { "const": "ARGO_NSU" },
+        "operator_confirmed": { "const": true },
+        "identity_only": { "const": true },
+        "rewrite_mavlink_sysid": { "const": false },
+        "enable_control": { "const": false },
+        "force": { "const": false },
+        "operator_override": { "const": false }
+      },
+      "not": {
+        "anyOf": [
+          { "required": ["throttle"] },
+          { "required": ["steering"] },
+          { "required": ["arm"] },
+          { "required": ["manual_control"] },
+          { "required": ["mavlink_system_id"] }
+        ]
+      }
+    }
+  }
+}

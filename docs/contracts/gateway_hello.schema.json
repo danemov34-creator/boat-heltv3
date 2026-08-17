@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "gateway_hello.schema.json",
+  "title": "gateway_hello",
+  "description": "TX Gateway → NSU hello (idempotent, safe for auto-open)",
+  "type": "object",
+  "required": ["v", "t"],
+  "properties": {
+    "v": { "const": 1 },
+    "t": { "enum": ["gateway_hello", "hello"] },
+    "mid": { "type": "string" },
+    "gateway_id": { "type": "string" },
+    "firmware_version": { "type": "string" }
+  }
+}

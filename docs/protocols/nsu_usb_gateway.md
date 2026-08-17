@@ -66,6 +66,8 @@ Payload fields live in **`p.*`** (also accepts legacy top-level aliases after no
 
 `manual_control`, `mc`, `throttle`, `steering`, `arm`, `motor`, `servo`, `direct_drive`, `route_execute`, `mission_start`, `swarm_execute`, …
 
+**M19.0 exception (compile-time):** when `-DM19_LOOPBACK_ENABLED=true`, NSU may send `control_loopback_ping`, `control_loopback_intent_echo`, `control_neutral_echo` for echo-only diagnostics. See `docs/protocols/m19_loopback.md`. Physical actuators stay off.
+
 ## Reconnect / COM reopen
 
 ESP32 may reset when COM is opened (RTS). After reset:

@@ -8,6 +8,14 @@ struct GatewayRouterStats {
   uint32_t rejected_control_count = 0;
   uint32_t routed_to_lora_count = 0;
   uint32_t forwarded_from_lora_count = 0;
+  uint32_t nav_gps_rx_count = 0;
+  uint32_t nav_imu_rx_count = 0;
+  uint32_t nav_gps_forwarded_count = 0;
+  uint32_t nav_imu_forwarded_count = 0;
+  uint32_t nav_full_forwarded_count = 0;
+  uint32_t nav_drop_unknown_kind = 0;
+  uint32_t nav_drop_payload_too_large = 0;
+  String last_nav_drop_reason;
   String last_route_error;
 };
 
@@ -32,6 +40,8 @@ class GatewayRouter {
     const char* tx_id = "TX-001";
     String selected_vehicle_id;
     bool enabled = true;
+    std::function<const char*(uint16_t)> resolve_ping_ack;
+    std::function<const char*(uint16_t)> resolve_ping_ack_seq;
   };
 
   void setHooks(const Hooks& hooks) { hooks_ = hooks; }
@@ -39,7 +49,9 @@ class GatewayRouter {
   const GatewayRouterStats& stats() const { return stats_; }
   void resetStats();
 
-  void noteForwardedFromLora();
+  void noteForwardedFromLora(const char* type);
+  void noteNavRx(const char* type);
+  void noteNavDrop(const char* type, const char* reason);
 
   bool normalizeNsuMessage(const JsonDocument& in, JsonDocument& out, String& error) const;
   bool isForbiddenControlType(const char* type) const;

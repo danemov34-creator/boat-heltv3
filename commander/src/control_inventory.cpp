@@ -3,6 +3,7 @@
 #include "bench_actuator_config.h"
 #include "fc_mavlink_config.h"
 #include "hardware_config.h"
+#include "m19_loopback.h"
 
 #include <string.h>
 
@@ -35,6 +36,8 @@ void fillControlBlockInventoryPayload(JsonObject p, const char* vehicle_id, cons
   p["control_enabled"] = false;
   p["runtime_control_enabled"] = false;
   p["m19_control_enabled"] = false;
+  p["m19_loopback_enabled"] = kM19LoopbackEnabled;
+  p["physical_output_enabled"] = false;
   p["firmware_name"] = "boat-heltec-cmd";
   p["firmware_version"] = kFirmwareVersion;
   if (vehicle_id && vehicle_id[0]) p["vehicle_id"] = vehicle_id;
@@ -194,6 +197,8 @@ void fillControlStatusSnapshotPayload(JsonObject p, const char* vehicle_id, cons
   p["hardware_uid"] = hardware_uid ? hardware_uid : "";
   p["control_enabled"] = false;
   p["mock_only"] = mock_only;
+  p["m19_loopback_enabled"] = kM19LoopbackEnabled;
+  p["physical_output_enabled"] = false;
   p["control_block_online"] = fc.status().connected;
   p["last_control_heartbeat_ms"] = fc.status().heartbeat_age_ms;
   if (!fc.status().connected) p["armed_state"] = "unknown";

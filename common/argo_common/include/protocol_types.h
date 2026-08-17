@@ -19,6 +19,14 @@ inline const char* protocolTypeLabelRu(const char* t) {
   if (strcmp(t, "veh_hb") == 0 || strcmp(t, "vehicle_heartbeat") == 0) return "heartbeat аппарата";
   if (strcmp(t, "ping") == 0) return "ping";
   if (strcmp(t, "pong") == 0) return "pong";
+  if (strcmp(t, "lb_ping") == 0 || strcmp(t, "control_loopback_ping") == 0) return "M19 loopback ping";
+  if (strcmp(t, "lb_pong") == 0 || strcmp(t, "control_loopback_pong") == 0) return "M19 loopback pong";
+  if (strcmp(t, "lb_intent") == 0 || strcmp(t, "lb_iecho") == 0 ||
+      strcmp(t, "control_loopback_intent_echo") == 0)
+    return "M19 loopback intent echo";
+  if (strcmp(t, "lb_neut") == 0 || strcmp(t, "lb_necho") == 0 ||
+      strcmp(t, "control_neutral_echo") == 0)
+    return "M19 loopback neutral echo";
   if (strcmp(t, "mc") == 0 || strcmp(t, "manual_control") == 0) return "ручное управление";
   if (strcmp(t, "stop") == 0 || strcmp(t, "stop_control") == 0) return "стоп";
   if (strcmp(t, "raw") == 0 || strcmp(t, "raw_test") == 0) return "RAW test";

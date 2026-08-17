@@ -23,8 +23,15 @@ struct NavStatus {
   char nav_id[32] = "";
   char vehicle_id[24] = "";
   bool gps_ok = false;
+  bool gps_has_fix = false;
+  bool gps_location_valid = false;
   uint8_t gps_fix = 0;
   uint8_t gps_sats = 0;
+  uint32_t gps_seq = 0;
+  unsigned long gps_source_uptime_ms = 0;
+  unsigned long gps_source_age_ms = 0;
+  unsigned long gps_age_ms = 0;
+  unsigned long last_gps_ms = 0;
   double lat = 0.0;
   double lon = 0.0;
   float alt_m = 0.0f;

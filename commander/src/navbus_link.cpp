@@ -62,10 +62,15 @@ void NavBusLink::refreshConnected(const unsigned long now_ms) {
     }
   }
   status_.connected = ok;
+  if (status_.last_gps_ms > 0) {
+    status_.gps_age_ms = status_.gps_source_age_ms + (now_ms - status_.last_gps_ms);
+  } else {
+    status_.gps_age_ms = 0;
+  }
 }
 
-void NavBusLink::handleMessage(const char* type, const JsonObjectConst p,
-                               const unsigned long now_ms) {
+void NavBusLink::handleMessage(const char* type, const JsonObjectConst envelope,
+                               const JsonObjectConst p, const unsigned long now_ms) {
   strlcpy(status_.last_rx_type, type, sizeof(status_.last_rx_type));
   ++status_.rx_count;
 
@@ -81,15 +86,38 @@ void NavBusLink::handleMessage(const char* type, const JsonObjectConst p,
   if (strcmp(type, "nav_gps") == 0) {
     status_.gps_fix = static_cast<uint8_t>(p["fix"] | 0);
     status_.gps_sats = static_cast<uint8_t>(p["sats"] | 0);
-    status_.lat = p["lat"] | 0.0;
-    status_.lon = p["lon"] | 0.0;
+    const bool coordinates_present = !p["lat"].isNull() && !p["lon"].isNull();
+    const double reported_lat = p["lat"] | 0.0;
+    const double reported_lon = p["lon"] | 0.0;
+    const bool zero_reset = reported_lat == 0.0 && reported_lon == 0.0;
+    status_.gps_has_fix =
+        p["has_fix"].isNull() ? status_.gps_fix >= 2 : (p["has_fix"] | false);
+    status_.gps_location_valid =
+        p["valid_location"].isNull() ? (coordinates_present && !zero_reset)
+                                     : (p["valid_location"] | false);
+    status_.gps_location_valid = status_.gps_has_fix && status_.gps_location_valid &&
+                                 coordinates_present && !zero_reset;
+    if (status_.gps_location_valid) {
+      status_.lat = reported_lat;
+      status_.lon = reported_lon;
+    }
     status_.alt_m = p["alt_m"] | 0.0f;
     status_.hdop = p["hdop"] | 99.99f;
     status_.speed_kmph = p["speed_kmph"] | 0.0f;
     status_.course_deg = p["course_deg"] | 0.0f;
-    status_.gps_ok = status_.gps_fix > 0 || status_.gps_sats > 0 || (p["ok"] | false);
-    if (!p["ok"].isNull()) status_.gps_ok = p["ok"] | false;
-    if (status_.gps_fix >= 2) status_.gps_ok = true;
+    status_.gps_ok = p["ok"].isNull()
+                         ? (status_.gps_fix > 0 || status_.gps_sats > 0)
+                         : (p["ok"] | false);
+    if (status_.gps_has_fix) status_.gps_ok = true;
+    status_.gps_seq =
+        p["seq"].isNull() ? (envelope["seq"] | 0U) : (p["seq"] | 0U);
+    status_.gps_source_uptime_ms =
+        p["uptime_ms"].isNull()
+            ? (envelope["ts"] | static_cast<unsigned long>(0))
+            : (p["uptime_ms"] | static_cast<unsigned long>(0));
+    status_.gps_source_age_ms = p["age_ms"] | static_cast<unsigned long>(0);
+    status_.gps_age_ms = status_.gps_source_age_ms;
+    status_.last_gps_ms = now_ms;
     return;
   }
 
@@ -142,7 +170,7 @@ bool NavBusLink::ingestLine(const char* line, const unsigned long now_ms) {
   if (!type[0]) return false;
   if (strncmp(type, "nav_", 4) != 0) return false;
   JsonObjectConst p = doc["p"];
-  handleMessage(type, p, now_ms);
+  handleMessage(type, doc.as<JsonObjectConst>(), p, now_ms);
   return true;
 }
 
@@ -196,10 +224,17 @@ void NavBusLink::toJson(JsonDocument& doc) const {
   doc["nav_id"] = status_.nav_id;
   doc["vehicle_id"] = status_.vehicle_id;
   doc["gps_ok"] = status_.gps_ok;
+  doc["gps_has_fix"] = status_.gps_has_fix;
+  doc["gps_location_valid"] = status_.gps_location_valid;
   doc["gps_fix"] = status_.gps_fix;
   doc["gps_sats"] = status_.gps_sats;
-  doc["lat"] = status_.lat;
-  doc["lon"] = status_.lon;
+  doc["gps_seq"] = status_.gps_seq;
+  doc["gps_source_uptime_ms"] = status_.gps_source_uptime_ms;
+  doc["gps_age_ms"] = status_.gps_age_ms;
+  if (status_.gps_has_fix && status_.gps_location_valid) {
+    doc["lat"] = status_.lat;
+    doc["lon"] = status_.lon;
+  }
   doc["alt_m"] = status_.alt_m;
   doc["hdop"] = status_.hdop;
   doc["speed_kmph"] = status_.speed_kmph;
@@ -225,7 +260,10 @@ void NavBusLink::fillHeartbeatCompact(JsonObject dest) const {
   }
   dest["nav"] = true;
   dest["gps"] = status_.gps_fix;
+  dest["f"] = status_.gps_has_fix && status_.gps_location_valid;
   dest["sats"] = status_.gps_sats;
+  dest["q"] = status_.gps_seq;
+  dest["u"] = status_.gps_source_uptime_ms;
+  dest["a"] = status_.gps_age_ms;
   dest["imu"] = status_.imu_ok;
-  dest["yaw"] = status_.yaw_deg;
 }

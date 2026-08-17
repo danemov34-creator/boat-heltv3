@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "device_identity_unknown.schema.json",
+  "title": "device_identity_unknown",
+  "type": "object",
+  "required": ["v", "t", "hid"],
+  "properties": {
+    "v": { "const": 1 },
+    "t": { "enum": ["device_identity_unknown", "id_unk"] },
+    "mid": { "type": "string" },
+    "hid": { "type": "string", "minLength": 1 },
+    "fc": { "type": "boolean" }
+  }
+}

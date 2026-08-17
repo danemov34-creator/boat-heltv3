@@ -40,27 +40,83 @@ function checkDuplicateDomIds() {
 
 function renderMainTab() {
   const s = state.status || {}, p = s.protocol || {}, m = state.mode || s.mode || {}, l = s.lora || {};
+  const b = state.bind || {};
+  const fleet = state.fleet || {};
+  const links = state.links || s.links || {};
+  const vehicles = fleet.vehicles || [];
+  const selected = vehicles.find(function(v) { return v.selected; }) || vehicles[0] || null;
+  const bindOk = !!(b.bound || String(b.state || b.bind_state || "").toUpperCase() === "BOUND");
+  const idOk = selected && selected.vehicle_id && !String(selected.vehicle_id).toUpperCase().startsWith("UNKNOWN");
+  // Station-ready on TX: formal vehicle id + bind (passport/identity lived on commander).
+  const stationOk = !!(bindOk && idOk);
+  const peersLive = links.peers_live ?? fleet.peers_live ?? s.fleet_online_count ?? 0;
+  const zeroReason = links.connections_zero_reason_ru || "";
   return card("Система",
     statusRow("Прошивка", esc(s.firmware_version)) +
     statusRow("Режим", esc(m.operation_mode_label || m.operation_mode || s.operation_mode)) +
     statusRow("Gateway NSU", yesNo(m.gateway_enabled)) +
-    statusRow("NSU USB", yesNo(m.nsu_connected)) +
+    statusRow("NSU USB", yesNo(m.nsu_connected || links.usb_nsu_connected)) +
+    statusRow("LoRa пиры live", esc(peersLive)) +
+    statusRow("Аппарат ↔ станция", onlineBadge(stationOk)) +
     statusRow("Uptime", esc(s.uptime_ms) + " ms") +
-    statusRow("Fleet online", esc(s.fleet_online_count ?? 0))
+    (s.m19_loopback_enabled
+      ? '<p class="warn">' + esc(s.m19_loopback_banner || "M19 loopback active / physical output disabled") + "</p>" +
+        statusRow("loopback admitted/routed", esc(s.loopback_admitted_count ?? 0) + " / " + esc(s.loopback_routed_count ?? 0)) +
+        statusRow("physical_output", "false") +
+        statusRow("loopback last drop", esc(s.loopback_last_drop_reason || "—"))
+      : "") +
+    (peersLive === 0 && zeroReason ? '<p class="warn">' + esc(zeroReason) + "</p>" : "")
   ) + card("LoRa",
-    statusRow("Связь", onlineBadge(p.connected)) +
+    statusRow("Радио (link)", onlineBadge(p.connected)) +
     statusRow("Link health", healthBadge(p.link_health_score ?? 0)) +
     statusRow("RSSI / SNR", esc(p.rssi_last ?? l.rssi_last ?? "—") + " / " + esc(p.snr_last ?? l.snr_last ?? "—")) +
     statusRow("RX / TX", esc(l.rx_count ?? p.rx_count ?? "—") + " / " + esc(l.tx_count ?? p.tx_count ?? "—")) +
-    statusRow("Packet loss", esc((p.packet_loss_percent || 0).toFixed ? p.packet_loss_percent.toFixed(1) : p.packet_loss_percent) + "%")
+    statusRow("Packet loss", esc((p.packet_loss_percent || 0).toFixed ? p.packet_loss_percent.toFixed(1) : p.packet_loss_percent) + "%") +
+    statusRow("Parse errors", esc(s.parse_errors ?? 0)) +
+    statusRow("Drop: packet too large", esc(s.dropped_packet_too_large ?? 0)) +
+    statusRow("Drop: route / queue", esc(s.dropped_route_unknown ?? 0) + " / " + esc(s.dropped_queue_full ?? 0)) +
+    statusRow("Last drop reason", esc(s.last_drop_reason || "—")) +
+    statusRow("Last packet / age", esc(s.last_packet_kind || "—") + " / " + esc(s.last_packet_age_ms ?? "—") + " ms")
   ) + card("AP",
     statusRow("Web UI", yesNo(m.service_ap_active || s.ap_active)) +
     '<div class="btn-row"><button type="button" data-action="ap-toggle">' + (s.ap_active ? "Выключить AP" : "Включить AP") + '</button></div>');
 }
 
 function renderGatewayTab() {
-  const n = state.nsu || {}, m = state.mode || {};
-  return card("USB Serial uplink (НСУ А.Р.Г.О.)",
+  const n = state.nsu || {}, m = state.mode || {}, s = state.status || {};
+  const fleet = state.fleet || {};
+  const links = state.links || s.links || {};
+  const peers = links.peers || fleet.vehicles || [];
+  const usbOk = !!(n.connected_hint || links.usb_nsu_connected || fleet.usb_nsu_connected || m.nsu_connected);
+  const peersLive = links.peers_live ?? fleet.peers_live ?? fleet.online_count ?? 0;
+  const peersOnline = links.peers_online ?? 0;
+  const peersStale = links.peers_stale ?? 0;
+  const peersKnown = links.peers_known ?? fleet.peers_known ?? (peers.length || 0);
+  const zeroReason = links.connections_zero_reason_ru ||
+    (peersLive === 0 ? "Нет LoRa-пиров — дождитесь пакетов с hardware_uid" : "");
+  let peerRows = peers.map(function(v) {
+    const hid = v.hardware_uid || "—";
+    const vid = v.vehicle_id || "—";
+    const st = v.link_state || (v.online ? "online" : "offline");
+    const lastPkt = v.last_packet_type || links.last_peer_packet_type || "—";
+    return "<tr><td>" + esc(hid) + "</td><td>" + esc(vid) + "</td><td>" + onlineBadge(st === "online" || st === "stale") +
+      " " + esc(st) + "</td><td>" + esc(v.rssi_last) + "/" + esc(v.snr_last) + "</td><td>" +
+      esc(v.last_seen_age_ms) + " ms</td><td>" + esc(lastPkt) + "</td><td>" + yesNo(v.passport_seen) + "</td></tr>";
+  }).join("");
+  if (!peerRows) {
+    peerRows = '<tr><td colspan="7">' + esc(zeroReason) + "</td></tr>";
+  }
+  return card("Подключения шлюза (наблюдение)",
+    statusRow("A. USB А.Р.Г.О ↔ TX", yesNo(usbOk)) +
+    statusRow("B. LoRa пиры live (online+stale)", esc(peersLive)) +
+    statusRow("  · online / stale / known", esc(peersOnline) + " / " + esc(peersStale) + " / " + esc(peersKnown)) +
+    statusRow("Последний пакет пира", esc(links.last_peer_packet_type || "—")) +
+    statusRow("Сессия наблюдения", yesNo(usbOk && peersLive > 0)) +
+    (peersLive === 0 ? '<p class="warn">' + esc(zeroReason) + "</p>" : "") +
+    '<p class="hint">Локальная привязка в А.Р.Г.О и bind_req не считаются физическим подключением на шлюзе.</p>' +
+    '<table class="data-table"><thead><tr><th>hardware_uid</th><th>vehicle_id</th><th>LoRa</th><th>RSSI/SNR</th><th>Age</th><th>Last pkt</th><th>Passport</th></tr></thead><tbody>' +
+    peerRows + "</tbody></table>"
+  ) + card("USB Serial uplink (НСУ А.Р.Г.О.)",
     statusRow("Enabled", yesNo(n.enabled)) +
     statusRow("Transport", esc(n.transport || "usb_serial")) +
     statusRow("Protocol", esc(n.protocol || "json_lines_v0")) +
@@ -75,6 +131,12 @@ function renderGatewayTab() {
     statusRow("Oversized lines", esc(n.oversized_lines)) +
     statusRow("Routed → LoRa", esc(n.routed_to_lora_count)) +
     statusRow("Forwarded ← LoRa", esc(n.forwarded_from_lora_count)) +
+    statusRow("NAV ng GPS / ni IMU / full", esc(n.nav_gps_forwarded_count ?? 0) + " / " +
+      esc(n.nav_imu_forwarded_count ?? 0) + " / " + esc(n.nav_full_forwarded_count ?? 0)) +
+    statusRow("NAV ng/ni RX", esc(n.nav_gps_rx_count ?? 0) + " / " + esc(n.nav_imu_rx_count ?? 0)) +
+    statusRow("NAV drop unknown/too_large", esc(n.nav_drop_unknown_kind ?? 0) + " / " +
+      esc(n.nav_drop_payload_too_large ?? 0)) +
+    statusRow("Last NAV drop reason", esc(n.last_nav_drop_reason || "—")) +
     statusRow("Rejected control", esc(n.rejected_control_count)) +
     statusRow("Last RX type", esc(n.last_rx_type || "—")) +
     statusRow("Last TX type", esc(n.last_tx_type || "—")) +
@@ -83,28 +145,31 @@ function renderGatewayTab() {
   ) + card("Последнее сообщение NSU",
     '<pre class="mono">' + esc(n.last_rx_line_preview || "—") + '</pre>'
   ) + card("Действия",
-    '<div class="btn-row"><button type="button" data-action="nsu-reset">Reset stats</button><button type="button" data-action="nsu-test">Send test to NSU</button><button type="button" class="secondary" data-action="ping">Ping vehicle</button></div>'
+    '<div class="btn-row"><button type="button" data-action="nsu-reset">Reset stats</button><button type="button" data-action="nsu-test">Send test to NSU</button><button type="button" class="secondary" data-action="ping">Ping vehicle</button><button type="button" class="secondary" data-action="links-refresh">Обновить пиры</button></div>'
   ) + card("Примеры JSON Lines (ноутбук → COM)",
-    '<pre class="mono">{"v":1,"src":"nsu","dst":"BOAT-001","t":"ping","mid":"nsu-001","ts":0,"p":{}}\n' +
+    '<pre class="mono">{"v":1,"src":"nsu","dst":"tx","t":"get_links","mid":"nsu-links-001","p":{}}\n' +
+    '{"v":1,"src":"nsu","dst":"BOAT-001","t":"ping","mid":"nsu-001","ts":0,"p":{}}\n' +
     '{"v":1,"src":"nsu","dst":"BOAT-001","t":"request_status","mid":"nsu-002","ts":0,"p":{}}\n' +
     '{"v":1,"src":"nsu","dst":"BOAT-001","t":"raw_test","mid":"nsu-003","ts":0,"p":{"txt":"HELLO"}}</pre>' +
     '<p class="hint">Тест с ПК: <code>python tools/nsu_usb_gateway_test.py --port COMx --ping BOAT-001</code></p>'
-  ) + jsonDetails("NSU uplink JSON", n);
+  ) + jsonDetails("NSU uplink JSON", n) + jsonDetails("Links/peers JSON", links);
 }
 
 function renderFleetTab() {
   const fleet = state.fleet || {}, b = state.bind || {};
   const vehicles = fleet.vehicles || [];
   let rows = vehicles.map(function(v) {
-    return "<tr><td>" + esc(v.vehicle_id) + (v.selected ? " ★" : "") + "</td><td>" + onlineBadge(v.online) + "</td><td>" + healthBadge(v.link_health_score ?? 0) + "</td><td>" + esc(v.rssi_last) + "/" + esc(v.snr_last) + "</td><td>" + esc(v.last_seen_age_ms) + " ms</td><td>" + esc(v.heartbeat_count ?? 0) + "</td><td>" + yesNo(v.bound) + "</td></tr>";
+    const formal = v.vehicle_id && !String(v.vehicle_id).toUpperCase().startsWith("UNKNOWN");
+    const stationOk = !!(v.station_connected || (formal && (v.bound || v.identity_assigned)));
+    return "<tr><td>" + esc(v.vehicle_id) + (v.selected ? " ★" : "") + "</td><td>" + onlineBadge(stationOk) + "</td><td>" + onlineBadge(v.online) + "</td><td>" + healthBadge(v.link_health_score ?? 0) + "</td><td>" + esc(v.rssi_last) + "/" + esc(v.snr_last) + "</td><td>" + esc(v.last_seen_age_ms) + " ms</td><td>" + esc(v.heartbeat_count ?? 0) + "</td><td>" + yesNo(v.bound) + "</td></tr>";
   }).join("");
-  if (!rows) rows = '<tr><td colspan="7">Нет лодок в реестре — дождитесь veh_hb</td></tr>';
+  if (!rows) rows = '<tr><td colspan="8">Нет лодок в реестре — дождитесь veh_hb</td></tr>';
   return card("Fleet registry",
     statusRow("Online", esc(fleet.online_count || 0)) +
     statusRow("Selected", esc(fleet.selected_vehicle_id || "none")) +
     statusRow("Bind", esc(b.state || b.bind_state || "UNBOUND")) +
     '<div class="btn-row"><button type="button" data-action="ping">Ping</button><button type="button" class="secondary" data-action="refresh-fleet">Обновить</button></div>' +
-    '<table class="data-table"><thead><tr><th>ID</th><th>Online</th><th>Health</th><th>RSSI/SNR</th><th>Age</th><th>HB</th><th>Bound</th></tr></thead><tbody>' + rows + '</tbody></table>'
+    '<table class="data-table"><thead><tr><th>ID</th><th>К станции</th><th>Радио</th><th>Health</th><th>RSSI/SNR</th><th>Age</th><th>HB</th><th>Bound</th></tr></thead><tbody>' + rows + '</tbody></table>'
   ) + jsonDetails("Fleet JSON", fleet);
 }
 
@@ -265,10 +330,12 @@ async function refreshAll() {
     try { state.bind = await api("/api/bind"); } catch (e) { /* optional */ }
   }
   if (currentTab === "gateway" || currentTab === "main") state.nsu = await api("/api/nsu-uplink/status");
-  if (currentTab === "links" || currentTab === "main") {
+  if (currentTab === "links" || currentTab === "main" || currentTab === "gateway") {
     state.links = await api("/api/links");
-    const active = (state.links && state.links.active_link) || "lora_heltec";
-    state.linkHistory = await api("/api/links/history?link=" + encodeURIComponent(active));
+    if (currentTab !== "gateway") {
+      const active = (state.links && state.links.active_link) || "lora_heltec";
+      state.linkHistory = await api("/api/links/history?link=" + encodeURIComponent(active));
+    }
   }
   if (currentTab === "range") state.range = await api("/api/range-test");
   const fw = document.getElementById("fw-version");

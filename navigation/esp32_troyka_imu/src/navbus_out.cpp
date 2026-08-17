@@ -36,6 +36,7 @@ void NavBusOut::emitLine(JsonDocument& doc) {
   doc["src"] = "nav";
   doc["dst"] = "cmd";
   doc["mid"] = mid;
+  doc["seq"] = mid_seq_;
   doc["ts"] = millis() - boot_ms_;
   serializeJson(doc, *serial_);
   serial_->println();
@@ -56,14 +57,22 @@ void NavBusOut::emitGps(const GpsStatus& gps) {
   JsonDocument doc;
   doc["t"] = "nav_gps";
   JsonObject p = doc["p"].to<JsonObject>();
+  const bool valid_fix =
+      gps.has_fix && gps.valid_location && (gps.lat != 0.0 || gps.lon != 0.0);
   p["fix"] = gps.fix_type;
   p["sats"] = gps.sats;
-  p["lat"] = gps.valid_location ? gps.lat : 0.0;
-  p["lon"] = gps.valid_location ? gps.lon : 0.0;
+  p["has_fix"] = valid_fix;
+  p["valid_location"] = valid_fix;
+  if (valid_fix) {
+    p["lat"] = gps.lat;
+    p["lon"] = gps.lon;
+  }
   p["alt_m"] = sanitizeF(gps.altitude_m);
   p["hdop"] = sanitizeF(gps.hdop);
   p["speed_kmph"] = sanitizeF(gps.speed_kmph);
   p["course_deg"] = sanitizeF(gps.course_deg);
+  p["age_ms"] = gps.age_ms;
+  p["uptime_ms"] = millis() - boot_ms_;
   p["ok"] = gps.gps_ok || gps.has_fix || gps.rx_bytes > 0;
   emitLine(doc);
 }
@@ -76,10 +85,12 @@ void NavBusOut::emitImu(const ImuStatus& imu) {
   char line[320];
   const int n = snprintf(
       line, sizeof(line),
-      "{\"v\":1,\"src\":\"nav\",\"dst\":\"cmd\",\"t\":\"nav_imu\",\"mid\":\"%s\",\"ts\":%lu,"
+      "{\"v\":1,\"src\":\"nav\",\"dst\":\"cmd\",\"t\":\"nav_imu\",\"mid\":\"%s\","
+      "\"seq\":%lu,\"ts\":%lu,"
       "\"p\":{\"roll_deg\":%.2f,\"pitch_deg\":%.2f,\"yaw_deg\":%.2f,"
       "\"ax\":%.3f,\"ay\":%.3f,\"az\":%.3f,\"gx\":%.3f,\"gy\":%.3f,\"gz\":%.3f,\"ok\":%s}}",
-      mid, static_cast<unsigned long>(millis() - boot_ms_), sanitizeF(imu.roll_deg),
+      mid, static_cast<unsigned long>(mid_seq_),
+      static_cast<unsigned long>(millis() - boot_ms_), sanitizeF(imu.roll_deg),
       sanitizeF(imu.pitch_deg), sanitizeF(imu.yaw_deg), sanitizeF(imu.ax), sanitizeF(imu.ay),
       sanitizeF(imu.az), sanitizeF(imu.gx), sanitizeF(imu.gy), sanitizeF(imu.gz),
       imu.ok ? "true" : "false");

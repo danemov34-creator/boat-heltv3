@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "get_links.schema.json",
+  "title": "get_links / links_snapshot",
+  "description": "Read-only link inventory + LoRa peer connections. Auto-open may call get_links; never set_policy/set_config. Connection count is peers_live, not bind_req.",
+  "type": "object",
+  "properties": {
+    "v": { "const": 1 },
+    "t": { "enum": ["get_links", "links_snapshot", "links"] },
+    "mid": { "type": "string" },
+    "p": {
+      "type": "object",
+      "properties": {
+        "links": { "type": "array" },
+        "peers": { "type": "array" },
+        "usb_nsu_connected": { "type": "boolean" },
+        "peers_online": { "type": "integer" },
+        "peers_stale": { "type": "integer" },
+        "peers_offline": { "type": "integer" },
+        "peers_known": { "type": "integer" },
+        "peers_live": { "type": "integer" },
+        "connections_count": { "type": "integer" },
+        "observation_session_active": { "type": "boolean" },
+        "connections_zero_reason": { "type": "string" },
+        "connections_zero_reason_ru": { "type": "string" }
+      }
+    }
+  }
+}

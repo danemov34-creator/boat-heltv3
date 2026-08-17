@@ -1,14 +1,10 @@
 #include "web_server.h"
 
-
-
 #include <Arduino.h>
-
 #include <LittleFS.h>
 
-
-
 #include "app.h"
+#include "tlm_ratio.h"
 
 
 
@@ -223,23 +219,37 @@ void WebServerManager::registerCommonRoutes() {
 
 
   server_.on("/api/passport", HTTP_GET, [this]() {
-
     JsonDocument doc;
-
     app_->getPassportJson(doc);
-
     sendJson(200, doc);
+  });
 
+  server_.on("/api/passport/config", HTTP_GET, [this]() {
+    JsonDocument doc;
+    app_->getPassportConfigJson(doc);
+    sendJson(200, doc);
+  });
+
+  server_.on("/api/passport/config", HTTP_POST, [this]() {
+    JsonDocument body;
+    if (!parseBody(body)) {
+      sendError(400, "invalid_json");
+      return;
+    }
+    String error;
+    if (!app_->setPassportConfigFromJson(body, error)) {
+      sendError(400, error.c_str());
+      return;
+    }
+    JsonDocument doc;
+    app_->getPassportConfigJson(doc);
+    sendJson(200, doc);
   });
 
   server_.on("/api/identity", HTTP_GET, [this]() {
-
     JsonDocument doc;
-
     app_->getIdentityJson(doc);
-
     sendJson(200, doc);
-
   });
 
 
@@ -264,6 +274,12 @@ void WebServerManager::registerCommonRoutes() {
 
     sendJson(200, doc);
 
+  });
+
+  server_.on("/api/blocks-diag", HTTP_GET, [this]() {
+    JsonDocument doc;
+    app_->getBlocksDiagJson(doc);
+    sendJson(200, doc);
   });
 
 
@@ -421,14 +437,27 @@ void WebServerManager::registerCommonRoutes() {
       return;
     }
     String err;
-    const char* id = body["id"] | "";
-    const float value = body["value"] | 0.0f;
+    const char* id = body["id"] | body["param_name"] | "";
+    const float value = body["value"] | body["new_value"] | 0.0f;
     const int type = body["type"] | 9;
+    const bool bench = body["bench_mode"] | false;
+    const bool confirmed = body["operator_confirmed"] | false;
+    const char* safety = body["safety_class"] | "safe_config";
+    float readback = value;
     JsonDocument out;
-    const bool ok = app_->arduSetParam(id, value, type, err);
+    const bool ok =
+        app_->arduSetParamGuarded(id, value, type, bench, confirmed, safety, err, &readback);
     out["ok"] = ok;
-    if (!ok) out["reason"] = err;
-    else {
+    out["accepted"] = ok;
+    out["t"] = "ardu_param_set_ack";
+    out["param_name"] = id;
+    out["new_value"] = value;
+    out["readback_value"] = readback;
+    out["verify_passed"] = ok;
+    if (!ok) {
+      out["reason"] = err;
+      out["rejected_reason"] = err;
+    } else {
       out["id"] = id;
       out["value"] = value;
     }
@@ -495,9 +524,45 @@ void WebServerManager::registerCommonRoutes() {
     sendJson(200, doc);
   });
 
+  server_.on("/api/nav/tlm-ratio", HTTP_POST, [this]() {
+    if (!server_.hasArg("plain")) {
+      server_.send(400, "application/json", "{\"ok\":false,\"error\":\"body required\"}");
+      return;
+    }
+    JsonDocument body;
+    if (deserializeJson(body, server_.arg("plain"))) {
+      server_.send(400, "application/json", "{\"ok\":false,\"error\":\"bad json\"}");
+      return;
+    }
+    String error;
+    if (!app_->setTlmRatioFromJson(body, error)) {
+      JsonDocument err;
+      err["ok"] = false;
+      err["error"] = error;
+      sendJson(400, err);
+      return;
+    }
+    JsonDocument ok;
+    ok["ok"] = true;
+    ok["tlm_ratio"] = tlmRatioIdToString(app_->tlmRatioId());
+    ok["tlm_ratio_denom"] = app_->tlmRatioDenom();
+    sendJson(200, ok);
+  });
+
   server_.on("/api/nav/reset-stats", HTTP_POST, [this]() {
     app_->resetNavStats();
     sendOk("nav stats reset");
+  });
+
+  server_.on("/api/vesc/status", HTTP_GET, [this]() {
+    JsonDocument doc;
+    app_->getVescStatusJson(doc);
+    sendJson(200, doc);
+  });
+
+  server_.on("/api/vesc/reset-stats", HTTP_POST, [this]() {
+    app_->resetVescStats();
+    sendOk("vesc stats reset");
   });
 
   server_.on("/api/bench/status", HTTP_GET, [this]() {

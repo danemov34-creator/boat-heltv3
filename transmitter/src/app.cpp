@@ -1,9 +1,12 @@
 #include "app.h"
 
 #include <WiFi.h>
+#include <cmath>
 #include <cstring>
 
 #include "hardware_config.h"
+#include "m19_binary_ping.h"
+#include "m19_loopback.h"
 #include "protocol_constants.h"
 #include "protocol_types.h"
 #include "pult_input_status.h"
@@ -237,6 +240,8 @@ void App::update() {
   lora_.update();
   indicators_.updateBlink(millis());
   processAckTimeouts();
+  // M19: loopback must not be starved by tx_hb / generic queue under kMinLoraTxIntervalMs.
+  processLoopbackTxQueue();
   processTxQueue();
   syncDerivedFlags();
   pult_.update(millis());
@@ -265,11 +270,30 @@ void App::update() {
   link_manager_.update(millis());
 
   static unsigned long last_hb = 0;
-  if (millis() - last_hb >= kTxHeartbeatIntervalMs &&
+  // After loopback on-air, keep RX free so Commander echo can return (half-duplex R3).
+  const bool post_lb_quiet = m19InEchoWaitWindow();
+  if (post_lb_quiet) {
+    ++loopback_mute_window_count_;
+    if ((millis() - last_loopback_air_ms_) < kM19EchoWaitWindowMs) {
+      ++loopback_echo_wait_window_count_;
+    }
+  } else if (last_loopback_air_ms_ > 0) {
+    // Mute window just expired without echo clear.
+    ++tx_mute_expired_count_;
+    ++echo_rx_window_timeout_count_;
+    last_loopback_air_ms_ = 0;
+  }
+  const unsigned long hb_interval =
+      quiet_mode_active_
+          ? kM19VehHbDuringSoakMs
+          : (kM19LoopbackEnabled ? kM19TxDiagnosticKeepaliveMs : kTxHeartbeatIntervalMs);
+  if (!post_lb_quiet && millis() - last_hb >= hb_interval &&
       (mode_.operationMode() == OperationMode::GATEWAY_NSU ||
        mode_.operationMode() == OperationMode::DIRECT_SINGLE)) {
     last_hb = millis();
     sendTxHeartbeat();
+  } else if (post_lb_quiet && millis() - last_hb >= hb_interval) {
+    ++p3_deferred_count_;
   }
 
   if (range_test_.running) {
@@ -281,12 +305,14 @@ void App::update() {
   }
 
   protocol_.checkPingTimeout(millis());
-  const bool link_ok =
-      protocol_.last_seen_ms > 0 && (millis() - protocol_.last_seen_ms) < kHeartbeatTimeoutMs;
+  const LinkPresenceState radio_presence =
+      computeLinkPresence(protocol_.last_seen_ms, millis());
+  const bool link_ok = linkPresenceIsConnected(radio_presence);
   protocol_.setConnected(link_ok);
   protocol_.updateLinkHealth(millis());
   fleet_online_ = link_ok;
   nsu_connected_prev_ = nsu_connected_;
+  maybeEmitLinkQualitySnapshot();
   nsu_connected_ = nsu_uplink_.connectedHint();
   processLocalJoystickFailoverWatchdog();
   updateFailsafe();
@@ -642,11 +668,264 @@ void App::appendControlDiagnostics(JsonDocument& doc) const {
 MsgPriority App::priorityForType(const char* type) const {
   if (!type) return MsgPriority::PRIORITY_NORMAL;
   if (strcmp(type, "stop") == 0) return MsgPriority::PRIORITY_CRITICAL;
+  if (strcmp(type, "lb_neut") == 0 || strcmp(type, kLoraLoopbackNeutral) == 0)
+    return MsgPriority::PRIORITY_CRITICAL;
+  if (strcmp(type, "lb_ping") == 0 || strcmp(type, "lb_intent") == 0 ||
+      strcmp(type, kLoraLoopbackPing) == 0 || strcmp(type, kLoraLoopbackIntent) == 0)
+    return MsgPriority::PRIORITY_HIGH;
   if (strcmp(type, "mc") == 0 || strcmp(type, "ping") == 0 || strcmp(type, "ack") == 0)
     return MsgPriority::PRIORITY_HIGH;
+  // P2 solicited status / P3 heartbeats — lower than loopback so mute windows work.
+  if (strcmp(type, "v_st") == 0 || strcmp(type, "cst") == 0) return MsgPriority::PRIORITY_NORMAL;
   if (strcmp(type, "tx_hb") == 0 || strcmp(type, "veh_hb") == 0) return MsgPriority::PRIORITY_NORMAL;
-  if (strcmp(type, "raw") == 0 || strcmp(type, "rng") == 0) return MsgPriority::PRIORITY_LOW;
+  if (strcmp(type, "raw") == 0 || strcmp(type, "rng") == 0 || strcmp(type, "ng") == 0 ||
+      strcmp(type, "ni") == 0 || strcmp(type, "nav_snap") == 0 ||
+      strcmp(type, "fc_snap") == 0 || strcmp(type, "peri_snap") == 0)
+    return MsgPriority::PRIORITY_LOW;
   return MsgPriority::PRIORITY_NORMAL;
+}
+
+bool App::m19InEchoWaitWindow() const {
+  if (!kM19LoopbackEnabled || last_loopback_air_ms_ == 0) return false;
+  // Echo RX mute uses calibrated ping window; quiet light/full differ only in
+  // snapshot/hb policy — do NOT shorten mute around ping (hurts pong).
+  const unsigned long quiet_ms =
+      last_loopback_was_ping_ ? kM19PingPostLoopbackQuietMs : kM19PostLoopbackQuietMs;
+  return (millis() - last_loopback_air_ms_) < quiet_ms;
+}
+
+bool App::m19ShouldDeferNonUrgentTx(const MsgPriority priority, const char* type_hint) const {
+  if (!m19InEchoWaitWindow()) return false;
+  if (priority == MsgPriority::PRIORITY_CRITICAL) return false;
+  if (isLoopbackLoraType(type_hint)) return false;
+  // Never defer P0/P1 loopback pong path.
+  if (priority == MsgPriority::PRIORITY_HIGH) return false;
+  return true;
+}
+
+void App::m19ClearMuteOnEchoRx(const int32_t seq) {
+  if (last_loopback_air_ms_ != 0) {
+    ++echo_rx_clear_mute_count_;
+    ++tx_mute_cleared_by_echo_count_;
+    logger_.info("lora", "echo_rx_clear_mute");
+    if (last_loopback_was_ping_) {
+      logger_.info("lora", "ping_echo_rx_clear_window");
+    }
+  }
+  last_loopback_air_ms_ = 0;
+  last_loopback_was_ping_ = false;
+  loopback_pending_seq_ = 0;
+  loopback_pending_since_ms_ = 0;
+  last_echo_seq_cleared_ = seq;
+  ++echo_rx_window_success_count_;
+}
+
+void App::m19SetQuietMode(const bool active, const uint8_t level) {
+  const uint8_t next_level = active ? level : kM19QuietOff;
+  if (active == quiet_mode_active_ && next_level == quiet_mode_level_) return;
+  quiet_mode_active_ = active;
+  quiet_mode_level_ = next_level;
+  if (active) {
+    ++quiet_mode_enter_count_;
+    if (quiet_mode_level_ == kM19QuietMinimal) logger_.info("m19", "quiet_mode_enter_minimal");
+    else if (quiet_mode_level_ == kM19QuietLight) logger_.info("m19", "quiet_mode_enter_light");
+    else logger_.info("m19", "quiet_mode_enter");
+  } else {
+    ++quiet_mode_exit_count_;
+    logger_.info("m19", "quiet_mode_exit");
+  }
+}
+
+void App::m19RememberPingAckTag(const uint16_t ack_tag, const char* nsu_mid, const uint16_t seq) {
+  ping_ack_tags_[ping_ack_map_idx_] = ack_tag;
+  ping_ack_seqs_[ping_ack_map_idx_] = seq;
+  ping_ack_mids_[ping_ack_map_idx_] = nsu_mid ? nsu_mid : "";
+  ping_ack_map_idx_ = (ping_ack_map_idx_ + 1) % kM19PingTagMap;
+}
+
+const char* App::m19LookupPingAckTag(const uint16_t ack_tag) const {
+  for (size_t i = 0; i < kM19PingTagMap; ++i) {
+    if (ping_ack_tags_[i] == ack_tag && ping_ack_mids_[i].length() > 0) {
+      return ping_ack_mids_[i].c_str();
+    }
+  }
+  return nullptr;
+}
+
+const char* App::m19LookupPingAckBySeq(const uint16_t seq) const {
+  if (seq == 0) return nullptr;
+  for (size_t i = 0; i < kM19PingTagMap; ++i) {
+    if (ping_ack_seqs_[i] == seq && ping_ack_mids_[i].length() > 0) {
+      return ping_ack_mids_[i].c_str();
+    }
+  }
+  return nullptr;
+}
+
+bool App::m19ApplyRadioProfile(const char* profile_id) {
+  const char* id = profile_id && profile_id[0] ? profile_id : kM19RfProfileMedium;
+  float bw = 125.0f;
+  uint8_t sf = 7;
+  uint8_t cr = 5;
+  uint16_t pre = 8;
+  if (strcasecmp(id, kM19RfProfileFast) == 0 || strcasecmp(id, kM19RfProfileFastBw250) == 0 ||
+      strcasecmp(id, kM19RfProfilePingReady) == 0) {
+    bw = 250.0f;
+    pre = 6;
+  }
+  // current_long_range / bench_medium keep SF7/125/8
+  if (!lora_.applyModemParams(bw, sf, cr, pre)) {
+    logger_.warn("m19", "rf_profile_apply_failed");
+    return false;
+  }
+  rf_profile_id_ = id;
+  logger_.info("m19", "rf_profile_applied");
+  return true;
+}
+
+void App::m19FillRadioProfileJson(JsonObject p) const {
+  p["profile_id"] = rf_profile_id_;
+  p["frequency"] = kLoraFreqMhz;
+  p["bandwidth"] = lora_.bandwidthKhz();
+  p["bandwidth_hz"] = static_cast<long>(lora_.bandwidthKhz() * 1000.0f);
+  p["spreading_factor"] = lora_.spreadingFactor();
+  p["coding_rate"] = lora_.codingRate();
+  p["preamble"] = lora_.preambleLen();
+  p["sync_word"] = kLoraSyncWord;
+  p["tx_power_dbm"] = lora_.txPowerDbm();
+  p["payload_budget"] = 24;
+  p["estimated_ping_airtime_ms"] = 0;
+  p["firmware_role"] = "tx";
+  p["physical_output"] = false;
+  p["binary_air"] = m19BinaryAirActive();
+  p["binary_ping_bytes"] = static_cast<int>(kM19PingBinaryBytes);
+  p["binary_ping_version"] = static_cast<int>(kM19BinaryPingVersion);
+  p["active_air_format"] = m19BinaryAirActive() ? "binary_12b" : "ultra_compact";
+  p["cad_policy"] = cad_policy_;
+  p["quiet_mode_level"] = quiet_mode_level_;
+  p["last_tx_duration_ms"] = lora_.lastTxDurationMs();
+  p["cad_busy_count"] = lora_.cadBusyCount();
+  p["cad_attempt_count"] = lora_.cadAttemptCount();
+  if (cmd_radio_profile_known_) {
+    p["cmd_profile_id"] = cmd_reported_profile_;
+    p["cmd_bandwidth"] = cmd_reported_bw_khz_;
+    p["cmd_bandwidth_hz"] = static_cast<long>(cmd_reported_bw_khz_ * 1000.0f);
+    p["cmd_spreading_factor"] = cmd_reported_sf_;
+    p["cmd_binary_air"] = cmd_reported_binary_air_;
+    const bool bw_match =
+        fabsf(lora_.bandwidthKhz() - cmd_reported_bw_khz_) < 0.5f && cmd_reported_bw_khz_ > 0.0f;
+    p["rf_profile_match"] = bw_match && (cmd_reported_sf_ == lora_.spreadingFactor());
+    p["binary_air_match"] = (m19BinaryAirActive() == cmd_reported_binary_air_);
+  } else {
+    p["rf_profile_match"] = false;
+    p["binary_air_match"] = false;
+    p["cmd_radio_profile_known"] = false;
+  }
+}
+
+void App::m19FillAirCapabilitiesJson(JsonObject p) const {
+  p["supports_binary_ping_air"] = true;
+  p["binary_ping_version"] = static_cast<int>(kM19BinaryPingVersion);
+  p["max_payload_bytes"] = static_cast<int>(kM19PingBinaryBytes);
+  p["active_air_format"] = m19BinaryAirActive() ? "binary_12b" : "ultra_compact";
+  p["binary_air"] = m19BinaryAirActive();
+  p["firmware_role"] = "tx";
+  p["physical_output"] = false;
+  if (cmd_radio_profile_known_) {
+    p["cmd_supports_binary_ping_air"] = true;
+    p["cmd_binary_air"] = cmd_reported_binary_air_;
+    p["cmd_active_air_format"] = cmd_reported_binary_air_ ? "binary_12b" : "ultra_compact";
+    p["binary_air_match"] = (m19BinaryAirActive() == cmd_reported_binary_air_);
+  }
+}
+
+void App::m19RequestCommanderRadioProfile() {
+  JsonDocument air;
+  air["v"] = 1;
+  air["t"] = kLoraRadioProfileQuery;
+  air["mid"] = String("rfpq") + String(millis() % 1000000);
+  air["ok"] = 1;
+  air["bin"] = m19BinaryAirActive() ? 1 : 0;
+  air["rfp"] = rf_profile_id_;
+  enqueueJson(air, kLoraRadioProfileQuery, MsgPriority::PRIORITY_HIGH, false);
+  processTxQueue();
+}
+
+bool App::m19TryListenBeforeTalk(const MsgPriority priority, const char* type_hint) {
+  if (!kM19LoopbackEnabled || !kM19ListenBeforeTalk) return true;
+  const bool is_ping = type_hint && (strcmp(type_hint, kLoraLoopbackPing) == 0 ||
+                                     strcmp(type_hint, "lb_ping") == 0 ||
+                                     strcmp(type_hint, kLoraLoopbackPong) == 0 ||
+                                     strcmp(type_hint, "lb_pong") == 0);
+  // R6 CAD policies for ping slot.
+  if (cad_policy_ == kM19CadPolicyOffProbeOnly) {
+    soft_lbt_active_ = true;
+    return true;
+  }
+  if (is_ping && (cad_policy_ == kM19CadPolicyBackgroundOnly ||
+                  cad_policy_ == kM19CadPolicyReplySlotSkip)) {
+    // Reserved RX/TX ping slot — skip CAD for ping/pong; background still uses CAD below.
+    soft_lbt_active_ = true;
+    return true;
+  }
+  const unsigned long now = millis();
+  if (lbt_backoff_until_ms_ > now) {
+    ++tx_backoff_count_;
+    return false;
+  }
+
+  // Soft-LBT: defer non-critical TX if RX was very recent.
+  const unsigned long last_rx = lora_.lastRxMs();
+  if (last_rx > 0 && (now - last_rx) < kM19SoftLbtRecentRxMs) {
+    if (priority != MsgPriority::PRIORITY_CRITICAL && !isLoopbackLoraType(type_hint)) {
+      ++soft_lbt_defer_count_;
+      soft_lbt_active_ = true;
+      lbt_backoff_until_ms_ =
+          now + kM19BusyBackoffMinMs + (random(kM19BusyBackoffMaxMs - kM19BusyBackoffMinMs + 1));
+      ++tx_backoff_count_;
+      return false;
+    }
+  }
+
+  // During active echo wait, never TX non-urgent (already handled); for loopback P1 still CAD.
+  if (!kM19CadEnabled) {
+    soft_lbt_active_ = true;
+    cad_hardware_active_ = false;
+    return true;
+  }
+
+  cad_hardware_active_ = lora_.cadHardwareAvailable();
+  if (!cad_hardware_active_) {
+    soft_lbt_active_ = true;
+    return true;
+  }
+
+  // P0/P1: CAD with short retries; P2–P4: single CAD, defer if busy.
+  const uint8_t max_attempts =
+      (priority == MsgPriority::PRIORITY_CRITICAL || priority == MsgPriority::PRIORITY_HIGH)
+          ? kM19MaxTxAttempts
+          : 1;
+  for (uint8_t attempt = 0; attempt < max_attempts; ++attempt) {
+    const auto cad = lora_.scanChannelActivity();
+    if (cad == LoraJsonLink::CadResult::Free) {
+      soft_lbt_active_ = false;
+      return true;
+    }
+    if (cad == LoraJsonLink::CadResult::Unavailable || cad == LoraJsonLink::CadResult::Error) {
+      soft_lbt_active_ = true;
+      cad_hardware_active_ = false;
+      return true;  // soft-LBT fallback
+    }
+    // Busy
+    soft_lbt_active_ = false;
+    const unsigned long backoff =
+        kM19BusyBackoffMinMs + static_cast<unsigned long>(random(kM19BusyBackoffMaxMs - kM19BusyBackoffMinMs + 1));
+    lbt_backoff_until_ms_ = millis() + backoff;
+    ++tx_backoff_count_;
+    if (attempt + 1 >= max_attempts) return false;
+    delay(static_cast<uint32_t>(backoff));
+  }
+  return false;
 }
 
 bool App::requiresAckForType(const char* type) const {
@@ -657,15 +936,51 @@ bool App::requiresAckForType(const char* type) const {
 bool App::transmitNow(const String& line, const char* type_hint, const MsgPriority priority,
                        const bool requires_ack, const String& mid) {
   const unsigned long now = millis();
+  if (m19ShouldDeferNonUrgentTx(priority, type_hint)) {
+    if (priority == MsgPriority::PRIORITY_LOW) ++p4_muted_count_;
+    else if (priority == MsgPriority::PRIORITY_NORMAL) ++p3_deferred_count_;
+    else ++p2_deferred_count_;
+    return false;
+  }
+  if (!m19TryListenBeforeTalk(priority, type_hint)) {
+    return false;
+  }
   if (now - last_lora_tx_ms_ < kMinLoraTxIntervalMs) {
     ++tx_queue_.tx_rate_limit_count;
     tx_queue_.last_rate_limit_ms = now;
     return false;
   }
+  // R7: binary air for lb_ping (12B) — USB mid kept for expand via ack_tag/seq map.
+  if (kM19LoopbackEnabled && m19BinaryAirActive() && type_hint &&
+      (strcmp(type_hint, kLoraLoopbackPing) == 0 || strcmp(type_hint, "lb_ping") == 0)) {
+    JsonDocument doc;
+    if (!deserializeJson(doc, line)) {
+      const char* nsu_mid = doc["ack"] | mid.c_str();
+      const uint16_t seq = static_cast<uint16_t>(doc["p"]["seq"] | 0);
+      const uint8_t attempt = static_cast<uint8_t>(doc["p"]["a"] | doc["p"]["attempt"] | 0);
+      const uint16_t ack_tag = m19HashTag16(nsu_mid);
+      m19RememberPingAckTag(ack_tag, nsu_mid, seq);
+      uint8_t flags = kM19BinFlagPoFalse | kM19BinFlagEcho;
+      if (attempt > 0) flags |= kM19BinFlagRetry;
+      uint8_t buf[kM19BinPacketLen];
+      m19PackBinPingPong(buf, sizeof(buf), kM19BinTypePing, seq, flags, attempt, ack_tag, 0,
+                         static_cast<uint16_t>(millis() & 0xFFFF));
+      if (!lora_.sendBinary(buf, kM19BinPacketLen, kLoraLoopbackPing)) return false;
+      last_lora_tx_ms_ = millis();
+      protocol_.onTx(type_hint, kM19BinPacketLen);
+      tx_queue_.sent_by_priority[static_cast<uint8_t>(priority)]++;
+      ++p1_sent_count_;
+      noteLoraPingTransmitted(line, type_hint);
+      logger_.info("lora_tx", "lb_ping_bin");
+      return true;
+    }
+  }
   if (!lora_.sendLine(line, type_hint)) return false;
-  last_lora_tx_ms_ = now;
+  last_lora_tx_ms_ = millis();
   protocol_.onTx(type_hint, line.length());
   tx_queue_.sent_by_priority[static_cast<uint8_t>(priority)]++;
+  if (priority == MsgPriority::PRIORITY_CRITICAL) ++p0_sent_count_;
+  else if (priority == MsgPriority::PRIORITY_HIGH) ++p1_sent_count_;
   logger_.info("lora_tx", type_hint ? type_hint : "msg");
   if (requires_ack) ack_.registerPending(mid, line, type_hint, priority);
   noteLoraPingTransmitted(line, type_hint);
@@ -683,19 +998,109 @@ bool App::enqueueJson(JsonDocument& doc, const char* type_hint, const MsgPriorit
   }
   String mid = doc["mid"] | doc["message_id"] | "";
   if (mid.length() == 0) mid = String("tx-") + String(millis());
-  if (transmitNow(line, type_hint, priority, requires_ack, mid)) return true;
+  if (transmitNow(line, type_hint, priority, requires_ack, mid)) {
+    if (kM19LoopbackEnabled && isLoopbackLoraType(type_hint)) {
+      ++radio_loopback_sent_count_;
+      // RX window starts after actual radio TX (not queue enqueue time).
+      last_loopback_air_ms_ = millis();
+      last_loopback_was_ping_ =
+          (type_hint && (strcmp(type_hint, kLoraLoopbackPing) == 0 || strcmp(type_hint, "lb_ping") == 0));
+      ++echo_rx_window_open_count_;
+      loopback_pending_seq_ = doc["p"]["seq"] | loopback_pending_seq_;
+      loopback_pending_since_ms_ = millis();
+      const char* nsu_mid = doc["ack"] | doc["nsu_mid"] | mid.c_str();
+      const char* vid = doc["to"] | "";
+      const int32_t seq = doc["p"]["seq"] | 0;
+      sendLoopbackUsbStage("tx_radio_sent", nsu_mid, vid, seq, true, true, "on_air");
+    }
+    return true;
+  }
   return tx_queue_.enqueue(line, type_hint, priority, requires_ack, mid);
 }
 
 void App::processTxQueue() {
   if (tx_queue_.empty()) return;
+  // Half-duplex R2: do not churn/re-queue non-urgent TX while waiting for echo.
+  // Loopback/critical are sent via transmitNow immediately on enqueue path.
+  if (m19InEchoWaitWindow()) {
+    ++loopback_mute_window_count_;
+    ++p3_deferred_count_;
+    return;
+  }
   const unsigned long now = millis();
   if (now - last_lora_tx_ms_ < kMinLoraTxIntervalMs) return;
   QueuedLoraMessage msg;
   if (!tx_queue_.pop(msg)) return;
   if (!transmitNow(msg.line, msg.type_hint.c_str(), msg.priority, msg.requires_ack, msg.mid)) {
     tx_queue_.enqueue(msg.line, msg.type_hint.c_str(), msg.priority, msg.requires_ack, msg.mid);
+  } else if (kM19LoopbackEnabled && isLoopbackLoraType(msg.type_hint.c_str())) {
+    ++radio_loopback_sent_count_;
+    last_loopback_air_ms_ = millis();
+    last_loopback_was_ping_ =
+        (strcmp(msg.type_hint.c_str(), kLoraLoopbackPing) == 0 ||
+         strcmp(msg.type_hint.c_str(), "lb_ping") == 0);
+    loopback_pending_since_ms_ = millis();
+    sendLoopbackUsbStage("tx_radio_sent", msg.mid.c_str(), "", 0, true, true, "on_air");
   }
+}
+
+bool App::isLoopbackLoraType(const char* type_hint) const {
+  if (!type_hint || !type_hint[0]) return false;
+  return strcmp(type_hint, kLoraLoopbackPing) == 0 || strcmp(type_hint, "lb_ping") == 0 ||
+         strcmp(type_hint, kLoraLoopbackIntent) == 0 || strcmp(type_hint, "lb_intent") == 0 ||
+         strcmp(type_hint, kLoraLoopbackNeutral) == 0 || strcmp(type_hint, "lb_neut") == 0;
+}
+
+void App::sendLoopbackUsbStage(const char* stage, const char* ack_mid, const char* vehicle_id,
+                               int32_t seq, bool accepted, bool routed, const char* reason) {
+  if (!kM19LoopbackEnabled || !kUsbSerialNsuEnabled) return;
+  JsonDocument lb_ack;
+  lb_ack["v"] = 1;
+  lb_ack["src"] = "tx";
+  lb_ack["dst"] = "nsu";
+  lb_ack["t"] = "control_loopback_ack";
+  if (ack_mid && ack_mid[0]) lb_ack["ack"] = ack_mid;
+  lb_ack["ok"] = accepted;
+  lb_ack["ts"] = millis();
+  JsonObject p = lb_ack["p"].to<JsonObject>();
+  p["stage"] = stage ? stage : "gateway_ack";
+  p["accepted"] = accepted;
+  p["routed"] = routed;
+  p["physical_output_enabled"] = false;
+  p["loopback"] = true;
+  if (vehicle_id && vehicle_id[0]) p["vehicle_id"] = vehicle_id;
+  if (seq != 0) p["seq"] = seq;
+  if (reason && reason[0]) p["reason"] = reason;
+  nsu_uplink_.sendJsonLine(lb_ack);
+}
+
+void App::processLoopbackTxQueue() {
+  if (!kM19LoopbackEnabled || loopback_tx_queue_.empty()) return;
+  const unsigned long now = millis();
+  if (now - last_lora_tx_ms_ < kMinLoraTxIntervalMs) return;
+  LoopbackQueuedItem item;
+  if (!loopback_tx_queue_.popReady(item)) return;
+  const MsgPriority pri =
+      item.is_priority ? MsgPriority::PRIORITY_CRITICAL : MsgPriority::PRIORITY_HIGH;
+  if (!transmitNow(item.line, item.type_hint.c_str(), pri, false, item.nsu_mid)) {
+    String reason;
+    String superseded;
+    if (!loopback_tx_queue_.admit(item.line, item.type_hint.c_str(), item.nsu_mid, item.vehicle_id,
+                                  item.seq, item.is_neutral, item.is_priority, reason,
+                                  &superseded)) {
+      sendLoopbackUsbStage("gateway_ack", item.nsu_mid.c_str(), item.vehicle_id.c_str(), item.seq,
+                           false, false, reason.length() > 0 ? reason.c_str() : "rate_limited");
+      loopback_tx_queue_.noteDrop("rate_limited");
+    } else if (superseded.length() > 0) {
+      sendLoopbackUsbStage("gateway_ack", superseded.c_str(), item.vehicle_id.c_str(), 0, false,
+                           false, "seq_superseded");
+    }
+    return;
+  }
+  ++radio_loopback_sent_count_;
+  last_loopback_air_ms_ = millis();
+  sendLoopbackUsbStage("tx_radio_sent", item.nsu_mid.c_str(), item.vehicle_id.c_str(), item.seq,
+                       true, true, "on_air");
 }
 
 void App::processAckTimeouts() {
@@ -716,7 +1121,78 @@ void App::sendTxHeartbeat() {
   hb["ts"] = millis();
   hb["tx"] = transmitter_id_;
   hb["mode"] = operationModeToString(mode_.operationMode());
-  enqueueJson(hb, "tx_hb", MsgPriority::PRIORITY_NORMAL, false);
+  enqueueJson(hb, "tx_hb", MsgPriority::PRIORITY_HIGH, false);
+}
+
+void App::maybeEmitLinkQualitySnapshot() {
+  // Read-only ~1 Hz link_quality_snapshot to ARGO over USB NSU.
+  if (!gatewayEnabled() || !kUsbSerialNsuEnabled) return;
+  if (millis() - last_lq_snap_ms_ < 1000) return;
+  last_lq_snap_ms_ = millis();
+
+  JsonDocument out;
+  out["v"] = 1;
+  out["src"] = "tx";
+  out["dst"] = "nsu";
+  out["t"] = "link_quality_snapshot";
+  out["mid"] = String("tx-lq-") + String(millis() % 1000000);
+  out["ts"] = millis();
+  JsonObject p = out["p"].to<JsonObject>();
+  p["gateway_id"] = transmitter_id_;
+  p["active_link"] = link_manager_.activeLinkName();
+  const String vid = bound_ ? bound_vehicle_id_ : selected_vehicle_id_;
+  if (vid.length() > 0 && !vid.equalsIgnoreCase("unknown")) p["vehicle_id"] = vid;
+  FleetEntry* e = vid.length() > 0 ? findFleetEntry(vid) : nullptr;
+  if (!e && fleet_count_ == 1) e = &fleet_[0];
+  if (e) {
+    if (e->hardware_uid.length() > 0 && !e->hardware_uid.equalsIgnoreCase("unknown")) {
+      p["hardware_uid"] = e->hardware_uid;
+      p["hid"] = e->hardware_uid;
+    }
+    if (e->vehicle_id.length() > 0 && !e->vehicle_id.equalsIgnoreCase("unknown")) {
+      p["vehicle_id"] = e->vehicle_id;
+      p["vid"] = e->vehicle_id;
+    }
+  }
+  if (protocol_.rssi_last != 0) {
+    p["rssi"] = protocol_.rssi_last;
+  } else if (e && e->rssi_last != 0) {
+    p["rssi"] = e->rssi_last;
+  } else {
+    p["reason"] = "rssi_unavailable";
+  }
+  if (protocol_.snr_last != 0.0f) {
+    p["snr"] = protocol_.snr_last;
+  } else if (e) {
+    p["snr"] = e->snr_last;
+  }
+  p["packet_loss"] = protocol_.packet_loss_percent;
+  p["rtt_ms"] = protocol_.last_rtt_ms;
+  p["last_seen"] = protocol_.last_seen_ms;
+  p["link_state"] = linkPresenceToString(computeLinkPresence(protocol_.last_seen_ms, millis()));
+  JsonObject counters = p["counters"].to<JsonObject>();
+  counters["lora_rx_count"] = lora_.rxCount();
+  counters["lora_tx_count"] = lora_.txCount();
+  counters["lora_drop_count"] = protocol_.dropped_oversized_tx_count + protocol_.oversized_rx_count;
+  counters["lora_last_rx_ms"] = protocol_.last_seen_ms;
+  counters["lora_last_tx_ms"] = last_lora_tx_ms_;
+  counters["queue_depth"] = tx_queue_.length();
+  counters["tx_rate_limit_count"] = tx_queue_.tx_rate_limit_count;
+  JsonObject drops = p["drop_reasons"].to<JsonObject>();
+  drops["too_large"] = protocol_.dropped_oversized_tx_count;
+  drops["malformed"] = protocol_.parse_errors;
+  drops["not_allowed"] = 0;
+  drops["no_route"] = 0;
+  drops["queue_full"] = 0;
+  drops["radio_error"] = 0;
+  if (protocol_.last_oversized_type.length() > 0) {
+    drops["last_too_large_type"] = protocol_.last_oversized_type;
+  }
+  if (!nsu_uplink_.sendJsonLine(out)) {
+    logger_.warn("nsu_drop", "lq_snap queue_full");
+    return;
+  }
+  logger_.info("nsu_fwd", "link_quality_snapshot");
 }
 
 void App::sendRangePacket() {
@@ -758,6 +1234,8 @@ void App::onLoraLine(const String& line, const int rssi, const float snr) {
   const char* mid = protocolGetMid(doc);
   if (mid && mid[0] && dedupe_.isDuplicate(mid)) {
     logger_.info("lora", "duplicate_message");
+    // Duplicate live traffic still refreshes peer TTL (read-only observation).
+    notePeerPacket(doc, rssi, snr, false);
     if (protocolTypeIs(doc, "stop", "stop_control")) sendAck(mid, true, vehicle_id_.c_str());
     return;
   }
@@ -779,6 +1257,29 @@ void App::handleIncomingJson(JsonDocument& doc, const int rssi, const float snr)
     return;
   }
 
+  if (kM19LoopbackEnabled && protocolTypeIs(doc, kLoraRadioProfileReply, nullptr)) {
+    cmd_reported_bw_khz_ = doc["bw"] | doc["p"]["bandwidth"] | 0.0f;
+    cmd_reported_sf_ = static_cast<uint8_t>(doc["sf"] | doc["p"]["spreading_factor"] | 0);
+    cmd_reported_profile_ = doc["rfp"] | doc["p"]["profile_id"] | "";
+    cmd_reported_binary_air_ = doc["bin"] | doc["p"]["binary_air"] | false;
+    cmd_radio_profile_known_ = cmd_reported_bw_khz_ > 0.0f;
+    if (kUsbSerialNsuEnabled) {
+      JsonDocument note;
+      note["v"] = 1;
+      note["src"] = "tx";
+      note["dst"] = "nsu";
+      note["t"] = kNsuRadioProfileReport;
+      note["ok"] = true;
+      note["ts"] = millis();
+      JsonObject p = note["p"].to<JsonObject>();
+      m19FillRadioProfileJson(p);
+      p["source"] = "cmd_air_reply";
+      nsu_uplink_.sendJsonLine(note);
+    }
+    logger_.info("m19", "cmd_radio_profile_rx");
+    return;
+  }
+
   if (protocolTypeIs(doc, "bind_ack", nullptr)) {
     handleBindAck(doc);
     return;
@@ -790,30 +1291,39 @@ void App::handleIncomingJson(JsonDocument& doc, const int rssi, const float snr)
   }
 
   if (protocolTypeIs(doc, "veh_hb", "vehicle_heartbeat")) {
-    String vid = doc["vid"] | doc["vehicle_id"] | "";
-    const String nid = doc["nid"] | doc["node_id"] | "";
-    const String hid = doc["hid"] | doc["hardware_uid"] | "";
-    if (vid.length() == 0) vid = hid.length() > 0 ? hid : String("unknown");
-    FleetEntry* e = upsertFleetEntry(vid, nid);
+    FleetEntry* e = notePeerPacket(doc, rssi, snr, true);
     if (!e) return;
-    e->last_seen_ms = millis();
-    e->rssi_last = rssi;
-    e->snr_last = snr;
-    ++e->heartbeat_count;
-    const uint32_t seq = protocolGetSeq(doc);
-    if (seq > 0 && e->has_seq && seq > e->last_seq + 1) e->packets_lost += (seq - e->last_seq - 1);
-    if (seq > 0) {
-      e->last_seq = seq;
-      e->has_seq = true;
-    }
-    updateFleetHealth(*e);
+    String vid = e->vehicle_id.length() > 0 ? e->vehicle_id : e->hardware_uid;
+    const String nid = e->node_id;
     vehicle_id_ = vid;
     node_id_ = nid;
-    protocol_.updateSeq(seq);
+    protocol_.updateSeq(protocolGetSeq(doc));
     if (bound_ && bound_vehicle_id_ == vid) bound_node_id_ = nid;
     updateBindFromVehicleHeartbeat(vid, nid, doc.as<JsonObjectConst>());
     failsafe_vehicle_lost_ = false;
     refreshModeBlockReason();
+    // M19: surface Commander reverse-path counters from heartbeat (compact fields).
+    if (kM19LoopbackEnabled && kUsbSerialNsuEnabled &&
+        (!doc["lb_rx"].isNull() || !doc["tx_age"].isNull() || !doc["lb_echo"].isNull())) {
+      JsonDocument note;
+      note["v"] = 1;
+      note["src"] = "tx";
+      note["dst"] = "nsu";
+      note["t"] = "commander_reverse_hint";
+      note["ts"] = millis();
+      JsonObject p = note["p"].to<JsonObject>();
+      p["physical_output_enabled"] = false;
+      p["vehicle_id"] = vid;
+      p["hardware_uid"] = e->hardware_uid;
+      p["commander_tx_age_ms"] = doc["tx_age"] | -1;
+      p["commander_loopback_rx"] = doc["lb_rx"] | 0;
+      p["commander_loopback_echo"] = doc["lb_echo"] | 0;
+      p["commander_loopback_reject"] = doc["lb_rej"] | 0;
+      p["commander_ping_rx"] = doc["ping_rx"] | 0;
+      p["rssi"] = rssi;
+      p["snr"] = snr;
+      nsu_uplink_.sendJsonLine(note);
+    }
     if (gatewayEnabled() && kUsbSerialNsuEnabled) {
       link_manager_.noteLoraRx("lora_heltec", rssi, snr);
       forwardLoraToNsu(doc, type, rssi, snr);
@@ -822,6 +1332,7 @@ void App::handleIncomingJson(JsonDocument& doc, const int rssi, const float snr)
   }
 
   if (protocolTypeIs(doc, "pong", nullptr)) {
+    notePeerPacket(doc, rssi, snr, false);
     if (gatewayEnabled() && kUsbSerialNsuEnabled) {
       link_manager_.noteLoraRx("lora_heltec", rssi, snr);
       handleNsuPongFromLora(doc, rssi, snr);
@@ -875,7 +1386,41 @@ void App::handleIncomingJson(JsonDocument& doc, const int rssi, const float snr)
       protocolTypeIs(doc, "vehicle_identity_ack", nullptr) ||
       protocolTypeIs(doc, "vehicle_status", nullptr) ||
       protocolTypeIs(doc, "passport", nullptr) || protocolTypeIs(doc, "id_unk", nullptr) ||
-      protocolTypeIs(doc, "id_ack", nullptr) || protocolTypeIs(doc, "v_st", nullptr)) {
+      protocolTypeIs(doc, "id_ack", nullptr) || protocolTypeIs(doc, "v_st", nullptr) ||
+      protocolTypeIs(doc, "ng", nullptr) || protocolTypeIs(doc, "ni", nullptr) ||
+      protocolTypeIs(doc, "nav_snap", "navigation_snapshot") ||
+      protocolTypeIs(doc, "fc_snap", "flight_controller_snapshot") ||
+      protocolTypeIs(doc, "peri_snap", "peripherals_snapshot") ||
+      protocolTypeIs(doc, "bat_snap", "battery_snapshot") ||
+      protocolTypeIs(doc, "lq_snap", "link_quality_snapshot") ||
+      protocolTypeIs(doc, "cbi", "control_block_inventory") ||
+      protocolTypeIs(doc, "cst", "control_status_snapshot") ||
+      protocolTypeIs(doc, "lb_pong", "control_loopback_pong") ||
+      protocolTypeIs(doc, "lb_iecho", "control_loopback_intent_echo") ||
+      protocolTypeIs(doc, "lb_necho", "control_neutral_echo")) {
+    // Any valid vehicle packet refreshes peer last_seen (LoRa hysteresis).
+    // Peer table is keyed by hardware_uid — never by ARGO local bind.
+    FleetEntry* e = notePeerPacket(doc, rssi, snr, false);
+    if (e) {
+      if (protocolTypeIs(doc, "passport_snapshot", nullptr) ||
+          protocolTypeIs(doc, "passport", nullptr)) {
+        e->passport_seen = true;
+      }
+      if (protocolTypeIs(doc, "device_identity_unknown", nullptr) ||
+          protocolTypeIs(doc, "vehicle_identity_ack", nullptr) ||
+          protocolTypeIs(doc, "id_unk", nullptr) || protocolTypeIs(doc, "id_ack", nullptr)) {
+        e->identity_seen = true;
+      }
+    }
+    if (gatewayEnabled() && kUsbSerialNsuEnabled) {
+      link_manager_.noteLoraRx("lora_heltec", rssi, snr);
+      forwardLoraToNsu(doc, type, rssi, snr);
+    }
+    return;
+  }
+
+  // Catch-all: any other valid packet with hid/vid/from still counts as a live peer.
+  if (notePeerPacket(doc, rssi, snr, false)) {
     if (gatewayEnabled() && kUsbSerialNsuEnabled) {
       link_manager_.noteLoraRx("lora_heltec", rssi, snr);
       forwardLoraToNsu(doc, type, rssi, snr);
@@ -957,35 +1502,251 @@ void App::resetProtocolStats() {
 }
 
 FleetEntry* App::findFleetEntry(const String& vehicle_id) {
-  for (int i = 0; i < fleet_count_; ++i)
+  if (vehicle_id.length() == 0) return nullptr;
+  for (int i = 0; i < fleet_count_; ++i) {
     if (fleet_[i].vehicle_id == vehicle_id) return &fleet_[i];
+    if (fleet_[i].hardware_uid == vehicle_id) return &fleet_[i];
+  }
   return nullptr;
 }
 
 const FleetEntry* App::findFleetEntry(const String& vehicle_id) const {
-  for (int i = 0; i < fleet_count_; ++i)
+  if (vehicle_id.length() == 0) return nullptr;
+  for (int i = 0; i < fleet_count_; ++i) {
     if (fleet_[i].vehicle_id == vehicle_id) return &fleet_[i];
+    if (fleet_[i].hardware_uid == vehicle_id) return &fleet_[i];
+  }
+  return nullptr;
+}
+
+FleetEntry* App::findFleetEntryByHardwareUid(const String& hardware_uid) {
+  if (hardware_uid.length() == 0) return nullptr;
+  for (int i = 0; i < fleet_count_; ++i)
+    if (fleet_[i].hardware_uid == hardware_uid) return &fleet_[i];
+  return nullptr;
+}
+
+const FleetEntry* App::findFleetEntryByHardwareUid(const String& hardware_uid) const {
+  if (hardware_uid.length() == 0) return nullptr;
+  for (int i = 0; i < fleet_count_; ++i)
+    if (fleet_[i].hardware_uid == hardware_uid) return &fleet_[i];
   return nullptr;
 }
 
 FleetEntry* App::upsertFleetEntry(const String& vehicle_id, const String& node_id) {
-  if (FleetEntry* e = findFleetEntry(vehicle_id)) return e;
-  if (fleet_count_ >= kFleetMaxVehicles) return nullptr;
-  fleet_[fleet_count_].vehicle_id = vehicle_id;
-  fleet_[fleet_count_].node_id = node_id;
-  return &fleet_[fleet_count_++];
+  // Legacy path: treat vehicle_id as provisional key when hardware_uid unknown.
+  return upsertPeerByHardwareUid(vehicle_id, vehicle_id, node_id);
+}
+
+FleetEntry* App::upsertPeerByHardwareUid(const String& hardware_uid, const String& vehicle_id,
+                                         const String& node_id) {
+  // R5.2: never store placeholder "unknown" as hardware_uid key.
+  String key = hardware_uid;
+  if (key.equalsIgnoreCase("unknown") || key.equalsIgnoreCase("unassigned") ||
+      key.equalsIgnoreCase("none") || key.equalsIgnoreCase("null")) {
+    key = "";
+  }
+  String vid = vehicle_id;
+  if (vid.equalsIgnoreCase("unknown") || vid.equalsIgnoreCase("unassigned")) {
+    vid = "";
+  }
+  if (key.length() == 0) key = vid;
+  if (key.length() == 0) return nullptr;
+  // Reject pure placeholder keys.
+  if (key.equalsIgnoreCase("unknown") || key.equalsIgnoreCase("unassigned")) return nullptr;
+
+  FleetEntry* e = findFleetEntryByHardwareUid(key);
+  if (!e && vid.length() > 0) e = findFleetEntry(vid);
+  if (!e) {
+    if (fleet_count_ >= kFleetMaxVehicles) return nullptr;
+    e = &fleet_[fleet_count_++];
+    e->hardware_uid = key;
+  }
+  if (hardware_uid.length() > 0 && !hardware_uid.equalsIgnoreCase("unknown")) {
+    e->hardware_uid = hardware_uid;
+  }
+  if (vid.length() > 0 && vid != e->hardware_uid) e->vehicle_id = vid;
+  else if (e->vehicle_id.length() == 0 && vid.length() > 0) e->vehicle_id = vid;
+  if (node_id.length() > 0) e->node_id = node_id;
+  return e;
+}
+
+FleetEntry* App::notePeerPacket(JsonDocument& doc, const int rssi, const float snr,
+                                const bool count_as_heartbeat) {
+  // Live peer = any valid read-only packet with identity in last N sec.
+  // Never count bind_req / control as a connection.
+  String hid = doc["hid"] | doc["hardware_uid"] | "";
+  if (hid.length() == 0) {
+    JsonVariantConst pvar = doc["p"];
+    if (pvar.is<JsonObject>()) {
+      JsonObjectConst p = pvar.as<JsonObjectConst>();
+      hid = p["hardware_uid"] | p["hid"] | "";
+    }
+  }
+  String vid = doc["vid"] | doc["vehicle_id"] | "";
+  if (vid.length() == 0) {
+    JsonVariantConst pvar = doc["p"];
+    if (pvar.is<JsonObject>()) {
+      JsonObjectConst p = pvar.as<JsonObjectConst>();
+      vid = p["vehicle_id"] | p["vid"] | "";
+    }
+  }
+  // Compact frames sometimes put identity only in "from".
+  if (vid.length() == 0) {
+    const char* from = doc["from"] | "";
+    if (from[0] && strcmp(from, transmitter_id_.c_str()) != 0) vid = from;
+  }
+  String nid = doc["nid"] | doc["node_id"] | "";
+  if (nid.length() == 0) {
+    JsonVariantConst pvar = doc["p"];
+    if (pvar.is<JsonObject>()) {
+      JsonObjectConst p = pvar.as<JsonObjectConst>();
+      nid = p["node_id"] | p["nid"] | "";
+    }
+  }
+  if (hid.length() == 0 && vid.length() == 0) return nullptr;
+
+  FleetEntry* e = upsertPeerByHardwareUid(hid, vid, nid);
+  if (!e) return nullptr;
+  e->last_seen_ms = millis();
+  e->rssi_last = rssi;
+  e->snr_last = snr;
+  ++e->packet_count;
+  const char* t = protocolGetType(doc);
+  if (t && t[0]) e->last_packet_type = t;
+  if (count_as_heartbeat) {
+    ++e->heartbeat_count;
+    const uint32_t seq = protocolGetSeq(doc);
+    if (seq > 0 && e->has_seq && seq > e->last_seq + 1) e->packets_lost += (seq - e->last_seq - 1);
+    if (seq > 0) {
+      e->last_seq = seq;
+      e->has_seq = true;
+    }
+  }
+  updateFleetHealth(*e);
+  return e;
 }
 
 bool App::isVehicleOnline(const String& vehicle_id) const {
   const FleetEntry* e = findFleetEntry(vehicle_id);
-  return e && e->last_seen_ms > 0 && (millis() - e->last_seen_ms) < kHeartbeatTimeoutMs;
+  if (!e) return false;
+  return linkPresenceIsConnected(computeLinkPresence(e->last_seen_ms, millis()));
 }
 
-int App::countOnlineFleet() const {
+int App::countOnlineFleet() const { return countLivePeers(); }
+
+int App::countPeersByState(const LinkPresenceState state) const {
   int n = 0;
-  for (int i = 0; i < fleet_count_; ++i)
-    if (fleet_[i].last_seen_ms > 0 && (millis() - fleet_[i].last_seen_ms) < kHeartbeatTimeoutMs) ++n;
+  for (int i = 0; i < fleet_count_; ++i) {
+    if (computeLinkPresence(fleet_[i].last_seen_ms, millis()) == state) ++n;
+  }
   return n;
+}
+
+int App::countLivePeers() const {
+  int n = 0;
+  for (int i = 0; i < fleet_count_; ++i) {
+    if (linkPresenceIsConnected(computeLinkPresence(fleet_[i].last_seen_ms, millis()))) ++n;
+  }
+  return n;
+}
+
+void App::appendPeerConnectionsJson(JsonObject p) const {
+  // Read-only observation model — never counts ARGO local bind / bind_req as a connection.
+  // Prefer connectedHint, but also treat recent NSU RX as USB session (same serial call stack).
+  const bool usb_ok = nsu_connected_ || nsu_uplink_.hadRecentRx();
+  const int online = countPeersByState(LinkPresenceState::ONLINE);
+  const int stale = countPeersByState(LinkPresenceState::STALE);
+  const int offline = countPeersByState(LinkPresenceState::OFFLINE);
+  const int known = fleet_count_;
+  const int live = online + stale;
+  const bool lora_rx_recent =
+      protocol_.last_seen_ms > 0 && (millis() - protocol_.last_seen_ms) <= kLinkStaleTtlMs;
+
+  String last_pkt_type = "";
+  unsigned long last_pkt_age = 0;
+  for (int i = 0; i < fleet_count_; ++i) {
+    if (fleet_[i].last_seen_ms == 0) continue;
+    const unsigned long age = millis() - fleet_[i].last_seen_ms;
+    if (last_pkt_type.length() == 0 || age < last_pkt_age) {
+      last_pkt_age = age;
+      last_pkt_type = fleet_[i].last_packet_type;
+    }
+  }
+
+  p["usb_nsu_connected"] = usb_ok;
+  p["peers_online"] = online;
+  p["peers_stale"] = stale;
+  p["peers_offline"] = offline;
+  p["peers_known"] = known;
+  p["peers_live"] = live;
+  // Physical observation session = USB session + at least one live LoRa peer.
+  p["observation_session_active"] = usb_ok && live > 0;
+  // Backward-compatible field: live LoRa peers (not radio-driver stubs, not bind).
+  p["connections_count"] = live;
+  p["links_available"] = live;  // legacy alias used by older ARGO builds
+  p["fleet_seen"] = known;
+  p["lora_rx_recent"] = lora_rx_recent;
+  if (last_pkt_type.length() > 0) {
+    p["last_peer_packet_type"] = last_pkt_type;
+    p["last_peer_packet_age_ms"] = last_pkt_age;
+  }
+
+  if (live == 0) {
+    if (!usb_ok && known == 0 && !lora_rx_recent) {
+      p["connections_zero_reason"] = "usb_and_lora_absent";
+      p["connections_zero_reason_ru"] =
+          "Нет USB-сессии А.Р.Г.О и нет LoRa-пиров. Локальная привязка в А.Р.Г.О не считается "
+          "физическим подключением.";
+    } else if (!usb_ok && known > 0) {
+      p["connections_zero_reason"] = "usb_absent";
+      p["connections_zero_reason_ru"] =
+          "LoRa-пиры известны, но USB-сессия А.Р.Г.О не активна.";
+    } else if (known == 0 && lora_rx_recent) {
+      p["connections_zero_reason"] = "lora_rx_without_peer_uid";
+      p["connections_zero_reason_ru"] =
+          "LoRa-пакеты есть, но без hardware_uid/vehicle_id — пир не учтён в таблице.";
+    } else if (known == 0) {
+      p["connections_zero_reason"] = "no_lora_peers";
+      p["connections_zero_reason_ru"] =
+          "TX Gateway USB подключён, но LoRa-пиров ещё нет (нет пакетов с hardware_uid). "
+          "Локальная привязка А.Р.Г.О не создаёт подключение на шлюзе.";
+    } else {
+      p["connections_zero_reason"] = "peers_offline";
+      p["connections_zero_reason_ru"] =
+          "Пиры известны, но все offline (нет свежих LoRa-пакетов >15 с).";
+    }
+  } else {
+    p["connections_zero_reason"] = "";
+    p["connections_zero_reason_ru"] = "";
+  }
+
+  // Merge into existing peers[] when present; otherwise create.
+  JsonArray peers = p["peers"].is<JsonArray>() ? p["peers"].as<JsonArray>() : p["peers"].to<JsonArray>();
+  while (peers.size() > 0) peers.remove(0);
+  for (int i = 0; i < fleet_count_; ++i) {
+    const FleetEntry& e = fleet_[i];
+    const LinkPresenceState st = computeLinkPresence(e.last_seen_ms, millis());
+    JsonObject row = peers.add<JsonObject>();
+    row["hardware_uid"] = e.hardware_uid;
+    row["vehicle_id"] = e.vehicle_id;
+    row["node_id"] = e.node_id;
+    row["link_state"] = linkPresenceToString(st);
+    row["online"] = linkPresenceIsConnected(st);
+    row["last_seen_age_ms"] = e.last_seen_ms > 0 ? millis() - e.last_seen_ms : 0;
+    row["rssi_last"] = e.rssi_last;
+    row["snr_last"] = e.snr_last;
+    row["heartbeat_count"] = e.heartbeat_count;
+    row["packet_count"] = e.packet_count;
+    row["last_packet_type"] = e.last_packet_type;
+    row["link_health_score"] = e.link_health_score;
+    row["passport_seen"] = e.passport_seen;
+    row["identity_seen"] = e.identity_seen;
+    row["bound_on_tx"] = bound_ && (bound_vehicle_id_ == e.vehicle_id ||
+                                    bound_vehicle_id_ == e.hardware_uid);
+    // Explicit: ARGO local bind is not reflected here as a physical connection.
+    row["argo_local_bind_is_not_connection"] = true;
+  }
 }
 
 void App::updateFleetHealth(FleetEntry& entry) {
@@ -1205,8 +1966,9 @@ bool App::waitForBindAck(const unsigned long timeout_ms, String& error_out) {
   BindState start = bind_runtime_state_;
   while (millis() < deadline) {
     lora_.update();
-    processTxQueue();
-    processAckTimeouts();
+  processLoopbackTxQueue();
+  processTxQueue();
+  processAckTimeouts();
     if (bind_runtime_state_ == BindState::BOUND ||
         bind_runtime_state_ == BindState::RESTORED_BOUND)
       return true;
@@ -1685,6 +2447,35 @@ void App::updateDisplay() {
   }
   st.bind_ok = isBindActive();
   st.bind_status = bindStateToString(computeBindState());
+  st.peers_live = countLivePeers();
+  st.peers_known = fleet_count_;
+  st.fleet_count = st.peers_live;
+  // Short Russian/Latin reason for OLED when peers_live==0 (static buffer).
+  static char zero_reason_buf[48];
+  zero_reason_buf[0] = 0;
+  st.last_peer_packet_type = "";
+  if (st.peers_live == 0) {
+    const bool lora_rx_recent =
+        protocol_.last_seen_ms > 0 && (millis() - protocol_.last_seen_ms) <= kLinkStaleTtlMs;
+    if (!nsu_connected_ && fleet_count_ == 0 && !lora_rx_recent)
+      strncpy(zero_reason_buf, "USB+LoRa net", sizeof(zero_reason_buf) - 1);
+    else if (!nsu_connected_)
+      strncpy(zero_reason_buf, "USB net", sizeof(zero_reason_buf) - 1);
+    else if (fleet_count_ == 0 && lora_rx_recent)
+      strncpy(zero_reason_buf, "RX bez UID", sizeof(zero_reason_buf) - 1);
+    else if (fleet_count_ == 0)
+      strncpy(zero_reason_buf, "Net LoRa peer", sizeof(zero_reason_buf) - 1);
+    else
+      strncpy(zero_reason_buf, "Peer offline", sizeof(zero_reason_buf) - 1);
+  } else {
+    for (int i = 0; i < fleet_count_; ++i) {
+      if (fleet_[i].last_packet_type.length() > 0) {
+        st.last_peer_packet_type = fleet_[i].last_packet_type.c_str();
+        break;
+      }
+    }
+  }
+  st.connections_zero_reason_short = zero_reason_buf;
   st.mc_throttle = manual_enabled_ ? pult_.throttle() : manual_throttle_;
   st.mc_steering = manual_enabled_ ? pult_.steering() : manual_steering_;
   if (button_.isPressed()) {
@@ -1769,7 +2560,11 @@ void App::getRangeTestJson(JsonDocument& doc) const {
   }
 }
 
-void App::getLinksJson(JsonDocument& doc) const { link_manager_.appendLinksSnapshot(doc); }
+void App::getLinksJson(JsonDocument& doc) const {
+  link_manager_.appendLinksSnapshot(doc);
+  // Merge peers into existing snapshot — do NOT clear via to<JsonObject>().
+  appendPeerConnectionsJson(doc.as<JsonObject>());
+}
 
 bool App::setLinkPolicy(const JsonObjectConst& body, JsonDocument& out, String& err) {
   const LinkPolicyMode mode = linkPolicyModeFromString(body["mode"] | "AUTO");
@@ -1805,9 +2600,42 @@ void App::getSystemStatusJson(JsonDocument& doc) const {
   doc["safe_mode"] = safe_mode_;
   doc["range_test_active"] = range_test_.running;
   doc["mock_only"] = true;
+  doc["m19_loopback_enabled"] = kM19LoopbackEnabled;
+  doc["physical_output_enabled"] = false;
+  if (kM19LoopbackEnabled) {
+    doc["m19_loopback_banner"] = kM19LoopbackUiBanner;
+    doc["loopback_admitted_count"] = loopback_tx_queue_.admitted_count;
+    doc["loopback_routed_count"] = loopback_tx_queue_.routed_count;
+    doc["loopback_drop_queue_full"] = loopback_tx_queue_.drop_queue_full;
+    doc["loopback_drop_seq_superseded"] = loopback_tx_queue_.drop_seq_superseded;
+    doc["loopback_last_drop_reason"] = loopback_tx_queue_.last_drop_reason;
+    doc["loopback_queue_depth"] = static_cast<int>(loopback_tx_queue_.length());
+    doc["usb_loopback_rx_count"] = usb_loopback_rx_count_;
+    doc["radio_loopback_sent_count"] = radio_loopback_sent_count_;
+    doc["radio_rx_loopback_echo_count"] = radio_rx_loopback_echo_count_;
+    doc["usb_forward_loopback_echo_count"] = usb_forward_loopback_echo_count_;
+    doc["last_trace_id"] = last_loopback_trace_id_;
+  }
   doc["uptime_ms"] = millis() - boot_ms_;
   doc["fleet_online_count"] = countOnlineFleet();
   doc["failsafe_vehicle_lost"] = failsafe_vehicle_lost_;
+  doc["rx_count"] = lora_.rxCount();
+  doc["tx_count"] = lora_.txCount();
+  doc["parse_errors"] = protocol_.parse_errors + dropped_parse_error_count_;
+  doc["dropped_packet_too_large"] =
+      protocol_.dropped_oversized_tx_count + protocol_.oversized_rx_count;
+  doc["dropped_route_unknown"] = dropped_unknown_kind_count_ + dropped_wrong_peer_count_;
+  doc["dropped_queue_full"] = dropped_queue_full_count_ + tx_queue_.queue_overflow_count;
+  doc["last_drop_reason"] = loopback_tx_queue_.last_drop_reason;
+  const FleetEntry* newest_peer = nullptr;
+  for (int i = 0; i < fleet_count_; ++i) {
+    if (!newest_peer || fleet_[i].last_seen_ms > newest_peer->last_seen_ms) {
+      newest_peer = &fleet_[i];
+    }
+  }
+  doc["last_packet_kind"] = newest_peer ? newest_peer->last_packet_type : "";
+  doc["last_packet_age_ms"] =
+      newest_peer && newest_peer->last_seen_ms > 0 ? millis() - newest_peer->last_seen_ms : 0;
   JsonDocument loraDoc;
   lora_.getStatusJson(loraDoc);
   doc["lora"].set(loraDoc);
@@ -1827,22 +2655,30 @@ void App::getFleetJson(JsonDocument& doc) const {
   int online = 0;
   for (int i = 0; i < fleet_count_; ++i) {
     const FleetEntry& e = fleet_[i];
-    const bool on = e.last_seen_ms > 0 && (millis() - e.last_seen_ms) < kHeartbeatTimeoutMs;
+    const LinkPresenceState st = computeLinkPresence(e.last_seen_ms, millis());
+    const bool on = linkPresenceIsConnected(st);
     if (on) ++online;
     JsonObject v = vehicles.add<JsonObject>();
-    v["vehicle_id"] = e.vehicle_id;
+    v["hardware_uid"] = e.hardware_uid;
+    v["vehicle_id"] = e.vehicle_id.length() > 0 ? e.vehicle_id : e.hardware_uid;
     v["node_id"] = e.node_id;
     v["online"] = on;
+    v["link_state"] = linkPresenceToString(st);
     v["last_seen_age_ms"] = e.last_seen_ms > 0 ? millis() - e.last_seen_ms : 0;
     v["rssi_last"] = e.rssi_last;
     v["snr_last"] = e.snr_last;
     v["heartbeat_count"] = e.heartbeat_count;
     v["link_health_score"] = e.link_health_score;
-    v["bound"] = bound_ && bound_vehicle_id_ == e.vehicle_id;
-    v["selected"] = selected_vehicle_id_ == e.vehicle_id;
+    v["passport_seen"] = e.passport_seen;
+    v["identity_seen"] = e.identity_seen;
+    v["bound"] = bound_ && (bound_vehicle_id_ == e.vehicle_id || bound_vehicle_id_ == e.hardware_uid);
+    v["selected"] = selected_vehicle_id_ == e.vehicle_id || selected_vehicle_id_ == e.hardware_uid;
   }
   doc["online_count"] = online;
+  doc["peers_live"] = online;
+  doc["peers_known"] = fleet_count_;
   doc["selected_vehicle_id"] = selected_vehicle_id_;
+  doc["usb_nsu_connected"] = nsu_connected_;
 }
 
 void App::getProtocolJson(JsonDocument& doc) const {
@@ -2000,12 +2836,68 @@ void App::initNsuGateway() {
 bool App::gatewayEnqueueFromRouter(JsonDocument& doc, const char* type_hint, String& error_out) {
   if (protocolTypeIs(doc, "raw", "raw_test")) protocol_.onRawTx();
   String link_name;
-  if (!link_manager_.resolveLinkForSend(nsu_preferred_link_, link_name, error_out)) return false;
+  if (!link_manager_.resolveLinkForSend(nsu_preferred_link_, link_name, error_out)) {
+    if (error_out.length() == 0) error_out = "no_route";
+    if (kM19LoopbackEnabled && isLoopbackLoraType(type_hint)) {
+      loopback_tx_queue_.noteDrop(error_out.c_str());
+    }
+    return false;
+  }
   if (link_name == "lora_heltec") {
     String lora_line;
     if (serializeJson(doc, lora_line) == 0) {
       error_out = "send_failed";
       return false;
+    }
+    // M19: keep-latest policy queue, then drain into proven enqueueJson/LoRa path.
+    if (kM19LoopbackEnabled && isLoopbackLoraType(type_hint)) {
+      JsonObjectConst p = doc["p"].as<JsonObjectConst>();
+      const int32_t seq = p.isNull() ? 0 : (p["seq"] | 0);
+      const bool is_neutral =
+          strcmp(type_hint, kLoraLoopbackNeutral) == 0 || strcmp(type_hint, "lb_neut") == 0 ||
+          (!p.isNull() && (p["neutral"] | false));
+      const bool is_priority = is_neutral || (!p.isNull() && (p["estop"] | false));
+      const String nsu_mid = doc["ack"] | doc["nsu_mid"] | doc["mid"] | "";
+      const String vehicle_id = doc["to"] | "";
+      String reason;
+      String superseded;
+      if (!loopback_tx_queue_.admit(lora_line, type_hint, nsu_mid, vehicle_id, seq, is_neutral,
+                                    is_priority, reason, &superseded)) {
+        error_out = reason.length() > 0 ? reason : "loopback_queue_full";
+        return false;
+      }
+      if (superseded.length() > 0) {
+        sendLoopbackUsbStage("gateway_ack", superseded.c_str(), vehicle_id.c_str(), 0, false, false,
+                             "seq_superseded");
+      }
+      // Drain one ready item into the normal LoRa TX path (same as pre-R1 working path).
+      LoopbackQueuedItem item;
+      if (!loopback_tx_queue_.popReady(item)) {
+        error_out = "loopback_queue_empty";
+        return false;
+      }
+      JsonDocument txdoc;
+      if (deserializeJson(txdoc, item.line)) {
+        error_out = "send_failed";
+        return false;
+      }
+      const MsgPriority pri =
+          item.is_priority ? MsgPriority::PRIORITY_CRITICAL : MsgPriority::PRIORITY_HIGH;
+      ++usb_loopback_rx_count_;
+      ++radio_loopback_queued_count_;
+      last_loopback_trace_id_ = item.nsu_mid;
+      last_loopback_seq_debug_ = item.seq;
+      if (!enqueueJson(txdoc, item.type_hint.c_str(), pri, false)) {
+        ++radio_loopback_send_fail_count_;
+        error_out = (tx_queue_.last_dropped_reason.length() > 0) ? tx_queue_.last_dropped_reason
+                                                                : "rate_limited";
+        if (error_out == "queue full") error_out = "queue_full";
+        loopback_tx_queue_.noteDrop(error_out.c_str());
+        return false;
+      }
+      // Push on-air ASAP (do not wait for next update tick).
+      processTxQueue();
+      return true;
     }
     if (protocolTypeIs(doc, "ping", nullptr)) {
       if (!registerNsuPendingPingFromLora(doc, link_name, lora_line)) {
@@ -2020,7 +2912,9 @@ bool App::gatewayEnqueueFromRouter(JsonDocument& doc, const char* type_hint, Str
       if (protocolTypeIs(doc, "ping", nullptr)) {
         nsu_ping_correlator_.clear(nsu_ping_correlator_.findByRadioMid(doc["mid"] | ""));
       }
-      error_out = "send_failed";
+      error_out = (tx_queue_.last_dropped_reason.length() > 0) ? tx_queue_.last_dropped_reason
+                                                              : "send_failed";
+      if (error_out == "queue full") error_out = "queue_full";
       return false;
     }
     return true;
@@ -2238,6 +3132,8 @@ void App::fillGatewayHelloPayload(JsonObject p) const {
   caps["ping"] = true;
   caps["range_test"] = true;
   caps["manual_control"] = false;
+  caps["m19_loopback"] = kM19LoopbackEnabled;
+  caps["physical_output"] = false;
 }
 
 void App::fillTxHeartbeatPayload(JsonObject p) const {
@@ -2247,6 +3143,8 @@ void App::fillTxHeartbeatPayload(JsonObject p) const {
   p["range_test_active"] = range_test_.running;
   p["policy_mode"] = linkPolicyModeToString(link_manager_.policyMode());
   p["active_link"] = link_manager_.activeLinkName();
+  // Lightweight peer counters + zero-reason on heartbeat (full table via get_links).
+  appendPeerConnectionsJson(p);
 }
 
 void App::sendGatewayHello(const char* ack_mid, const bool unsolicited) {
@@ -2280,10 +3178,9 @@ void App::sendGatewayStatus(const bool unsolicited) {
   p["uptime_ms"] = millis() - boot_ms_;
   p["policy_mode"] = linkPolicyModeToString(link_manager_.policyMode());
   p["active_link"] = link_manager_.activeLinkName();
-  p["links_available"] = countOnlineFleet() > 0 ? 1 : 0;
-  p["fleet_seen"] = fleet_count_;
   p["safe_mode"] = safe_mode_;
   p["range_test_active"] = range_test_.running;
+  appendPeerConnectionsJson(p);
   nsu_uplink_.sendJsonLine(out);
 }
 
@@ -2333,6 +3230,200 @@ bool App::handleNsuContractMessage(const JsonDocument& msg) {
     return true;
   }
 
+  if (strcasecmp(type, "get_loopback_debug") == 0) {
+    JsonDocument out;
+    out["v"] = 1;
+    out["src"] = "tx";
+    out["dst"] = "nsu";
+    out["t"] = "loopback_debug";
+    if (mid && mid[0]) out["ack"] = mid;
+    out["ok"] = true;
+    out["ts"] = millis();
+    JsonObject p = out["p"].to<JsonObject>();
+    p["physical_output_enabled"] = false;
+    p["m19_loopback_enabled"] = kM19LoopbackEnabled;
+    p["usb_loopback_rx_count"] = usb_loopback_rx_count_;
+    p["radio_loopback_queued_count"] = radio_loopback_queued_count_;
+    p["radio_loopback_sent_count"] = radio_loopback_sent_count_;
+    p["radio_loopback_send_fail_count"] = radio_loopback_send_fail_count_;
+    p["radio_rx_count"] = radio_rx_count_;
+    p["radio_rx_loopback_echo_count"] = radio_rx_loopback_echo_count_;
+    p["radio_rx_status_count"] = radio_rx_status_count_;
+    p["usb_forward_count"] = usb_forward_count_;
+    p["usb_forward_loopback_echo_count"] = usb_forward_loopback_echo_count_;
+    p["dropped_wrong_peer_count"] = dropped_wrong_peer_count_;
+    p["dropped_unknown_kind_count"] = dropped_unknown_kind_count_;
+    p["dropped_bad_crc_count"] = dropped_bad_crc_count_;
+    p["dropped_parse_error_count"] = dropped_parse_error_count_;
+    p["dropped_rate_limit_count"] = tx_queue_.tx_rate_limit_count;
+    p["dropped_queue_full_count"] = dropped_queue_full_count_ + tx_queue_.queue_overflow_count;
+    p["last_trace_id"] = last_loopback_trace_id_;
+    p["last_seq"] = last_loopback_seq_debug_;
+    p["last_drop_reason"] = loopback_tx_queue_.last_drop_reason;
+    p["loopback_queue_depth"] = static_cast<int>(loopback_tx_queue_.length());
+    p["tx_queue_depth"] = static_cast<int>(tx_queue_.length());
+    p["lora_freq_mhz"] = kLoraFreqMhz;
+    p["loopback_pending_seq"] = loopback_pending_seq_;
+    p["loopback_pending_age_ms"] =
+        loopback_pending_since_ms_ > 0 ? static_cast<long>(millis() - loopback_pending_since_ms_) : 0;
+    p["loopback_pending_timeout_count"] = loopback_pending_timeout_count_;
+    p["loopback_pending_wait_drop_count"] = loopback_pending_wait_drop_count_;
+    p["loopback_echo_wait_window_count"] = loopback_echo_wait_window_count_;
+    p["loopback_mute_window_count"] = loopback_mute_window_count_;
+    p["p0_sent_count"] = p0_sent_count_;
+    p["p1_sent_count"] = p1_sent_count_;
+    p["p2_deferred_count"] = p2_deferred_count_;
+    p["p3_deferred_count"] = p3_deferred_count_;
+    p["p4_muted_count"] = p4_muted_count_;
+    p["radio_rx_during_wait_count"] = radio_rx_during_wait_count_;
+    p["echo_received_during_wait_count"] = echo_received_during_wait_count_;
+    p["echo_wait_window_ms"] = static_cast<int>(kM19EchoWaitWindowMs);
+    p["post_tx_mute_ms"] = static_cast<int>(kM19PostLoopbackMuteMs);
+    p["loopback_ack_priority"] = true;
+    p["loopback_single_pending"] = true;
+    p["lora_listen_before_talk"] = kM19ListenBeforeTalk;
+    p["lora_cad_enabled"] = kM19CadEnabled;
+    p["cad_hardware_available"] = lora_.cadHardwareAvailable();
+    p["cad_hardware_active"] = cad_hardware_active_ && lora_.cadHardwareAvailable();
+    p["soft_lbt_active"] = soft_lbt_active_ || !lora_.cadHardwareAvailable();
+    p["cad_attempt_count"] = lora_.cadAttemptCount();
+    p["cad_busy_count"] = lora_.cadBusyCount();
+    p["cad_clear_count"] = lora_.cadClearCount();
+    p["soft_lbt_defer_count"] = soft_lbt_defer_count_;
+    p["tx_backoff_count"] = tx_backoff_count_;
+    p["echo_rx_window_open_count"] = echo_rx_window_open_count_;
+    p["echo_rx_window_success_count"] = echo_rx_window_success_count_;
+    p["echo_rx_window_timeout_count"] = echo_rx_window_timeout_count_;
+    p["echo_rx_clear_mute_count"] = echo_rx_clear_mute_count_;
+    p["tx_mute_expired_count"] = tx_mute_expired_count_;
+    p["tx_mute_cleared_by_echo_count"] = tx_mute_cleared_by_echo_count_;
+    p["quiet_mode_active"] = quiet_mode_active_;
+    p["quiet_mode_enter_count"] = quiet_mode_enter_count_;
+    p["quiet_mode_exit_count"] = quiet_mode_exit_count_;
+    p["duplicate_echo_count"] = duplicate_echo_count_;
+    p["echo_rx_window_ms"] = static_cast<int>(kM19EchoRxWindowMs);
+    p["post_echo_guard_ms"] = static_cast<int>(kM19PostEchoGuardMs);
+    {
+      JsonDocument loraDoc;
+      lora_.getStatusJson(loraDoc);
+      p["lora_tx_count"] = loraDoc["tx_count"] | loraDoc["tx"] | 0;
+      p["lora_rx_count"] = loraDoc["rx_count"] | loraDoc["rx"] | 0;
+    }
+    appendPeerConnectionsJson(p);
+    nsu_uplink_.sendJsonLine(out);
+    return true;
+  }
+
+  if (kM19LoopbackEnabled &&
+      (strcasecmp(type, kNsuControlLoopbackSoakBegin) == 0 ||
+       strcasecmp(type, kNsuControlLoopbackSoakEnd) == 0)) {
+    const bool begin = strcasecmp(type, kNsuControlLoopbackSoakBegin) == 0;
+    uint8_t qlevel = kM19QuietMinimal;
+    {
+      const char* qm = msg["p"]["quiet_mode"] | msg["p"]["quiet"] | "";
+      if (strcasecmp(qm, "light") == 0) qlevel = kM19QuietLight;
+      else if (strcasecmp(qm, "minimal") == 0) qlevel = kM19QuietMinimal;
+      else if (strcasecmp(qm, "off") == 0) qlevel = kM19QuietOff;
+      else if (strcasecmp(qm, "full") == 0) qlevel = kM19QuietFull;
+    }
+    {
+      const char* cp = msg["p"]["cad_policy"] | "";
+      if (strcasecmp(cp, "background_only") == 0) m19SetCadPolicy(kM19CadPolicyBackgroundOnly);
+      else if (strcasecmp(cp, "reply_slot_skip") == 0) m19SetCadPolicy(kM19CadPolicyReplySlotSkip);
+      else if (strcasecmp(cp, "off_for_probe_only") == 0) m19SetCadPolicy(kM19CadPolicyOffProbeOnly);
+      else if (strcasecmp(cp, "full") == 0) m19SetCadPolicy(kM19CadPolicyFull);
+    }
+    const char* rfp_pending = msg["p"]["rf_profile"] | msg["p"]["radio_profile"] | "";
+    {
+      const bool bin_req = msg["p"]["binary_air"] | msg["p"]["bin"] | false;
+      m19SetBinaryAirRuntime(begin ? bin_req : false);
+    }
+    if (begin && qlevel == kM19QuietOff) {
+      m19SetQuietMode(false, kM19QuietOff);
+    } else {
+      m19SetQuietMode(begin, begin ? qlevel : kM19QuietOff);
+    }
+    // USB ack first — must not wait on CAD/LBT/LoRa enqueue (soak host wait is short).
+    JsonDocument out;
+    out["v"] = 1;
+    out["src"] = "tx";
+    out["dst"] = "nsu";
+    out["t"] = begin ? kNsuControlLoopbackSoakBegin : kNsuControlLoopbackSoakEnd;
+    if (mid && mid[0]) out["ack"] = mid;
+    out["ok"] = true;
+    out["ts"] = millis();
+    JsonObject p = out["p"].to<JsonObject>();
+    p["quiet_mode_active"] = quiet_mode_active_;
+    p["quiet_mode"] = quiet_mode_level_ == kM19QuietMinimal ? "minimal"
+                     : (quiet_mode_level_ == kM19QuietLight ? "light"
+                     : (quiet_mode_level_ == kM19QuietFull ? "full" : "off"));
+    p["rf_profile"] = rfp_pending[0] ? rfp_pending : rf_profile_id_;
+    p["cad_policy"] = cad_policy_;
+    p["binary_air"] = m19BinaryAirActive();
+    p["active_air_format"] = m19BinaryAirActive() ? "binary_12b" : "ultra_compact";
+    p["supported"] = true;
+    p["physical_output_enabled"] = false;
+    m19FillRadioProfileJson(p);
+    nsu_uplink_.sendJsonLine(out);
+    // Air soak_begin MUST go out on the CURRENT modem so Commander can RX it,
+    // then both sides apply the new RF profile (otherwise BW mismatch = 0% echo).
+    JsonDocument air;
+    air["v"] = 1;
+    air["t"] = begin ? kLoraSoakBegin : kLoraSoakEnd;
+    air["mid"] = String("sq") + String(millis() % 1000000);
+    if (mid && mid[0]) air["ack"] = mid;
+    air["ok"] = 1;
+    air["qm"] = quiet_mode_level_;
+    air["rfp"] = rfp_pending[0] ? rfp_pending : rf_profile_id_;
+    air["cad"] = cad_policy_;
+    air["bin"] = m19BinaryAirActive() ? 1 : 0;
+    enqueueJson(air, begin ? kLoraSoakBegin : kLoraSoakEnd, MsgPriority::PRIORITY_HIGH, false);
+    processTxQueue();
+    if (begin && rfp_pending[0]) {
+      delay(80);  // allow Commander to RX soak_begin before TX retunes
+      m19ApplyRadioProfile(rfp_pending);
+      delay(40);
+      m19RequestCommanderRadioProfile();
+    } else if (!begin) {
+      m19SetBinaryAirRuntime(false);
+      m19ApplyRadioProfile(kM19RfProfileMedium);
+      cmd_radio_profile_known_ = false;
+    }
+    return true;
+  }
+
+  if (kM19LoopbackEnabled && strcasecmp(type, kNsuGetRadioProfile) == 0) {
+    JsonDocument out;
+    out["v"] = 1;
+    out["src"] = "tx";
+    out["dst"] = "nsu";
+    out["t"] = kNsuRadioProfileReport;
+    if (mid && mid[0]) out["ack"] = mid;
+    out["ok"] = true;
+    out["ts"] = millis();
+    JsonObject p = out["p"].to<JsonObject>();
+    m19FillRadioProfileJson(p);
+    nsu_uplink_.sendJsonLine(out);
+    return true;
+  }
+
+  if (kM19LoopbackEnabled && strcasecmp(type, kNsuGetM19AirCapabilities) == 0) {
+    JsonDocument out;
+    out["v"] = 1;
+    out["src"] = "tx";
+    out["dst"] = "nsu";
+    out["t"] = kNsuM19AirCapabilities;
+    if (mid && mid[0]) out["ack"] = mid;
+    out["ok"] = true;
+    out["ts"] = millis();
+    JsonObject p = out["p"].to<JsonObject>();
+    m19FillAirCapabilitiesJson(p);
+    nsu_uplink_.sendJsonLine(out);
+    // Also poke Commander for live binary/BW confirmation.
+    m19RequestCommanderRadioProfile();
+    return true;
+  }
+
   return false;
 }
 
@@ -2376,6 +3467,8 @@ void App::handleNsuSerialLine(JsonDocument& doc) {
   cfg.tx_id = transmitter_id_.c_str();
   cfg.selected_vehicle_id = selected_vehicle_id_;
   cfg.enabled = gatewayEnabled();
+  cfg.resolve_ping_ack = [this](uint16_t tag) { return this->m19LookupPingAckTag(tag); };
+  cfg.resolve_ping_ack_seq = [this](uint16_t seq) { return this->m19LookupPingAckBySeq(seq); };
   gateway_router_.setConfig(cfg);
 
   const char* nsu_type = normalized["t"] | "";
@@ -2387,6 +3480,12 @@ void App::handleNsuSerialLine(JsonDocument& doc) {
   JsonDocument nsu_response;
   String ack_mid;
   if (link_manager_.handleNsuCommand(normalized, doc, nsu_response, ack_mid)) {
+    if (strcmp(nsu_response["t"] | "", "links_snapshot") == 0) {
+      // Merge peer counters into existing p (radio links already filled).
+      JsonObject p = nsu_response["p"].is<JsonObject>() ? nsu_response["p"].as<JsonObject>()
+                                                         : nsu_response["p"].to<JsonObject>();
+      appendPeerConnectionsJson(p);
+    }
     nsu_uplink_.sendJsonLine(nsu_response);
     return;
   }
@@ -2406,12 +3505,38 @@ void App::handleNsuSerialLine(JsonDocument& doc) {
     emitNsuPingDiagnostic("ping_routed_to_linkmanager", nsu_mid, dst, link.c_str());
   }
 
+  const bool is_m19_loopback =
+      kM19LoopbackEnabled &&
+      (strcasecmp(nsu_type, kNsuControlLoopbackPing) == 0 ||
+       strcasecmp(nsu_type, kNsuControlLoopbackIntentEcho) == 0 ||
+       strcasecmp(nsu_type, kNsuControlNeutralEcho) == 0);
+  const bool is_m19_bench =
+      kM19LoopbackEnabled &&
+      (strcasecmp(nsu_type, kNsuBenchOutputEnable) == 0 ||
+       strcasecmp(nsu_type, kNsuBenchOutputDisable) == 0 ||
+       strcasecmp(nsu_type, kNsuBenchNeutral) == 0 ||
+       strcasecmp(nsu_type, kNsuBenchSteeringTest) == 0 ||
+       strcasecmp(nsu_type, kNsuBenchOutputStatus) == 0);
+
+  JsonObjectConst nsu_p = p;
+  const int32_t loopback_seq = nsu_p.isNull() ? 0 : (nsu_p["seq"] | 0);
+
+  // M19: gateway_ack = accepted into processing (before LoRa admit).
+  if (is_m19_loopback || is_m19_bench) {
+    sendLoopbackUsbStage("gateway_ack", nsu_mid, dst, loopback_seq, true, false, "accepted");
+  }
+
   String reason;
   String route_ack_mid;
   const bool routed = gateway_router_.routeNsuToLora(normalized, reason, route_ack_mid);
 
   if (!routed) {
-    if (reason == "control_disabled") {
+    if (is_m19_loopback || is_m19_bench) {
+      const char* drop = reason.length() > 0 ? reason.c_str() : "no_route";
+      if (strcmp(drop, "send_failed") == 0) drop = "rate_limited";
+      loopback_tx_queue_.noteDrop(drop);
+      sendLoopbackUsbStage("gateway_ack", nsu_mid, dst, loopback_seq, false, false, drop);
+    } else if (reason == "control_disabled") {
       sendNsuReject("command_rejected", nsu_mid, reason.c_str(), false, nsu_type);
     } else {
       sendNsuReject("error", nsu_mid, reason.length() > 0 ? reason.c_str() : "route_failed", false);
@@ -2421,6 +3546,11 @@ void App::handleNsuSerialLine(JsonDocument& doc) {
 
   last_nsu_route_ok_ms_ = millis();
   nsu_uplink_.noteRouteOk();
+
+  // M19: gateway_routed = admitted to LoRa-safe loopback queue.
+  if (is_m19_loopback || is_m19_bench) {
+    sendLoopbackUsbStage("gateway_routed", nsu_mid, dst, loopback_seq, true, true, "routed");
+  }
 
   if (dst && (strncasecmp(dst, "swarm", 5) == 0 || strcasecmp(nsu_type, "swarm_task_mock") == 0 ||
               strcasecmp(nsu_type, "swarm_task") == 0)) {
@@ -2457,14 +3587,87 @@ void App::handleNsuSerialLine(JsonDocument& doc) {
 
 void App::forwardLoraToNsu(JsonDocument& doc, const char* type, const int rssi,
                             const float snr) {
-  if (!kUsbSerialNsuEnabled || !gateway_router_.shouldForwardLoraType(type)) return;
+  ++radio_rx_count_;
+  gateway_router_.noteNavRx(type);
+  if (m19InEchoWaitWindow()) {
+    ++radio_rx_during_wait_count_;
+  }
+  if (type && (strcmp(type, "lb_pong") == 0 || strcmp(type, "lb_iecho") == 0 ||
+               strcmp(type, "lb_necho") == 0 || strcmp(type, "control_loopback_pong") == 0 ||
+               strcmp(type, "control_loopback_intent_echo") == 0 ||
+               strcmp(type, "control_neutral_echo") == 0)) {
+    ++radio_rx_loopback_echo_count_;
+    if (m19InEchoWaitWindow()) ++echo_received_during_wait_count_;
+    const int32_t echo_seq = doc["p"]["seq"] | 0;
+    if (last_echo_seq_cleared_ == echo_seq && echo_seq != 0) {
+      ++duplicate_echo_count_;
+    } else {
+      m19ClearMuteOnEchoRx(echo_seq);
+    }
+    last_loopback_trace_id_ = doc["ack"] | doc["mid"] | "";
+  }
+  if (type && (strcmp(type, "v_st") == 0 || strcmp(type, "vehicle_status") == 0 ||
+               strcmp(type, "status") == 0)) {
+    ++radio_rx_status_count_;
+  }
+  if (!kUsbSerialNsuEnabled) {
+    char msg[48];
+    snprintf(msg, sizeof(msg), "%s no_route", type ? type : "unknown");
+    logger_.info("nsu_drop", msg);
+    gateway_router_.noteNavDrop(type, "no_route");
+    return;
+  }
+  if (!gateway_router_.shouldForwardLoraType(type)) {
+    char msg[48];
+    snprintf(msg, sizeof(msg), "%s not_allowed", type ? type : "unknown");
+    logger_.info("nsu_drop", msg);
+    gateway_router_.noteNavDrop(type, "not_allowed");
+    return;
+  }
   if (protocolTypeIs(doc, "pong", nullptr)) return;
 
   JsonDocument out;
-  if (!gateway_router_.buildNsuFromLora(doc, type, rssi, snr, out)) return;
+  if (!gateway_router_.buildNsuFromLora(doc, type, rssi, snr, out)) {
+    char msg[48];
+    snprintf(msg, sizeof(msg), "%s malformed", type ? type : "unknown");
+    logger_.warn("nsu_drop", msg);
+    gateway_router_.noteNavDrop(type, "malformed");
+    return;
+  }
 
-  nsu_uplink_.sendJsonLine(out);
-  gateway_router_.noteForwardedFromLora();
+  String line;
+  if (serializeJson(out, line) == 0) {
+    char msg[48];
+    snprintf(msg, sizeof(msg), "%s malformed", type ? type : "unknown");
+    logger_.warn("nsu_drop", msg);
+    gateway_router_.noteNavDrop(type, "malformed");
+    return;
+  }
+  if (line.length() > kNsuMaxLineBytes) {
+    char msg[48];
+    snprintf(msg, sizeof(msg), "%s too_large", type ? type : "unknown");
+    logger_.warn("nsu_drop", msg);
+    gateway_router_.noteNavDrop(type, "too_large");
+    return;
+  }
+
+  if (!nsu_uplink_.sendJsonLine(out)) {
+    char msg[48];
+    snprintf(msg, sizeof(msg), "%s queue_full", type ? type : "unknown");
+    logger_.warn("nsu_drop", msg);
+    ++dropped_queue_full_count_;
+    gateway_router_.noteNavDrop(type, "queue_full");
+    return;
+  }
+  ++usb_forward_count_;
+  if (type && (strcmp(type, "lb_pong") == 0 || strcmp(type, "lb_iecho") == 0 ||
+               strcmp(type, "lb_necho") == 0 || strcmp(type, "control_loopback_pong") == 0 ||
+               strcmp(type, "control_loopback_intent_echo") == 0 ||
+               strcmp(type, "control_neutral_echo") == 0)) {
+    ++usb_forward_loopback_echo_count_;
+  }
+  gateway_router_.noteForwardedFromLora(type);
+  logger_.info("nsu_fwd", type ? type : "msg");
 }
 
 void App::getNsuUplinkStatusJson(JsonDocument& doc) const {
@@ -2472,6 +3675,14 @@ void App::getNsuUplinkStatusJson(JsonDocument& doc) const {
   doc["rejected_control_count"] = gateway_router_.stats().rejected_control_count;
   doc["routed_to_lora_count"] = gateway_router_.stats().routed_to_lora_count;
   doc["forwarded_from_lora_count"] = gateway_router_.stats().forwarded_from_lora_count;
+  doc["nav_gps_rx_count"] = gateway_router_.stats().nav_gps_rx_count;
+  doc["nav_imu_rx_count"] = gateway_router_.stats().nav_imu_rx_count;
+  doc["nav_gps_forwarded_count"] = gateway_router_.stats().nav_gps_forwarded_count;
+  doc["nav_imu_forwarded_count"] = gateway_router_.stats().nav_imu_forwarded_count;
+  doc["nav_full_forwarded_count"] = gateway_router_.stats().nav_full_forwarded_count;
+  doc["nav_drop_unknown_kind"] = gateway_router_.stats().nav_drop_unknown_kind;
+  doc["nav_drop_payload_too_large"] = gateway_router_.stats().nav_drop_payload_too_large;
+  doc["last_nav_drop_reason"] = gateway_router_.stats().last_nav_drop_reason;
   doc["last_route_error"] = gateway_router_.stats().last_route_error;
   doc["operation_mode"] = operationModeToString(mode_.operationMode());
   doc["gateway_enabled"] = gatewayEnabled();

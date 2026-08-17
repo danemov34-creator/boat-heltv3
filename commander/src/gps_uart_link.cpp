@@ -150,6 +150,7 @@ void GpsUartLink::updateDerivedStatus(const unsigned long now_ms) {
   }
 
   const uint8_t fix_type = deriveFixType();
+  status_.fix_type = fix_type;
   status_.has_fix = fix_type >= 2;
   status_.valid_location = g_parser.location.isValid();
   status_.sats =
@@ -157,6 +158,8 @@ void GpsUartLink::updateDerivedStatus(const unsigned long now_ms) {
   status_.hdop = g_parser.hdop.isValid() ? static_cast<float>(g_parser.hdop.hdop()) : 0.0f;
   status_.lat = g_parser.location.isValid() ? g_parser.location.lat() : 0.0;
   status_.lon = g_parser.location.isValid() ? g_parser.location.lng() : 0.0;
+  if (status_.lat == 0.0 && status_.lon == 0.0) status_.valid_location = false;
+  status_.has_fix = status_.has_fix && status_.valid_location;
   status_.altitude_m =
       g_parser.altitude.isValid() ? static_cast<float>(g_parser.altitude.meters()) : 0.0f;
   status_.speed_mps = g_parser.speed.isValid() ? static_cast<float>(g_parser.speed.mps()) : 0.0f;

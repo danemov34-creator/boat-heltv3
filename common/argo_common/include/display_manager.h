@@ -36,6 +36,10 @@ struct DisplayStatus {
   bool mock_only = true;
   bool pult_connected = false;
   bool nsu_connected = false;
+  int peers_live = 0;
+  int peers_known = 0;
+  const char* connections_zero_reason_short = "";
+  const char* last_peer_packet_type = "";
   bool bind_ok = false;
   const char* bind_status = "";
   const char* active_pult_driver = "";

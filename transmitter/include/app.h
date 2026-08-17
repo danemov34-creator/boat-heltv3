@@ -13,6 +13,7 @@
 #include "message_dedupe.h"
 #include "operation_mode.h"
 #include "persistent_bind.h"
+#include "protocol_constants.h"
 #include "protocol_state.h"
 #include "pult_input_manager.h"
 #include "status_indicators.h"
@@ -23,10 +24,14 @@
 #include "nsu_ping_correlator.h"
 #include "link_lora_heltec.h"
 #include "link_stub_driver.h"
+#include "loopback_tx_policy.h"
+#include "m19_loopback.h"
 
 class WebServerManager;
 
 struct FleetEntry {
+  // Peer table keyed by hardware_uid (not ARGO local bind / bind_req).
+  String hardware_uid;
   String vehicle_id;
   String node_id;
   unsigned long last_seen_ms = 0;
@@ -34,9 +39,13 @@ struct FleetEntry {
   float snr_last = 0.0f;
   uint32_t heartbeat_count = 0;
   uint32_t packets_lost = 0;
+  uint32_t packet_count = 0;
   uint32_t last_seq = 0;
   bool has_seq = false;
   int link_health_score = 0;
+  bool passport_seen = false;
+  bool identity_seen = false;
+  String last_packet_type;
 };
 
 struct RangeTestState {
@@ -157,6 +166,91 @@ class App {
   OperationModeManager mode_;
   PultInputManager pult_;
   LoraTxQueue tx_queue_;
+  LoopbackTxPolicyQueue loopback_tx_queue_;
+  uint32_t usb_loopback_rx_count_ = 0;
+  uint32_t radio_loopback_queued_count_ = 0;
+  uint32_t radio_loopback_sent_count_ = 0;
+  uint32_t radio_loopback_send_fail_count_ = 0;
+  uint32_t radio_rx_count_ = 0;
+  uint32_t radio_rx_loopback_echo_count_ = 0;
+  uint32_t radio_rx_status_count_ = 0;
+  uint32_t usb_forward_count_ = 0;
+  uint32_t usb_forward_loopback_echo_count_ = 0;
+  uint32_t dropped_wrong_peer_count_ = 0;
+  uint32_t dropped_unknown_kind_count_ = 0;
+  uint32_t dropped_bad_crc_count_ = 0;
+  uint32_t dropped_parse_error_count_ = 0;
+  uint32_t dropped_queue_full_count_ = 0;
+  String last_loopback_trace_id_;
+  int32_t last_loopback_seq_debug_ = 0;
+  unsigned long last_loopback_air_ms_ = 0;
+  bool last_loopback_was_ping_ = false;
+  // Half-duplex R3/R4: echo RX window + mute, cleared on echo RX.
+  static constexpr unsigned long kM19EchoWaitWindowMs = kM19EchoRxWindowMs;
+  static constexpr unsigned long kM19PostLoopbackMuteMs = kM19PostEchoGuardMs;
+  static constexpr unsigned long kM19PostLoopbackQuietMs = kM19EchoWaitWindowMs + kM19PostLoopbackMuteMs;
+  static constexpr unsigned long kM19PingPostLoopbackQuietMs =
+      kM19PingEchoRxWindowMs + kM19PingPostEchoGuardMs;
+  int32_t loopback_pending_seq_ = 0;
+  unsigned long loopback_pending_since_ms_ = 0;
+  uint32_t loopback_pending_timeout_count_ = 0;
+  uint32_t loopback_pending_wait_drop_count_ = 0;
+  uint32_t loopback_echo_wait_window_count_ = 0;
+  uint32_t loopback_mute_window_count_ = 0;
+  uint32_t p0_sent_count_ = 0;
+  uint32_t p1_sent_count_ = 0;
+  uint32_t p2_deferred_count_ = 0;
+  uint32_t p3_deferred_count_ = 0;
+  uint32_t p4_muted_count_ = 0;
+  uint32_t radio_rx_during_wait_count_ = 0;
+  uint32_t echo_received_during_wait_count_ = 0;
+  // R3 CAD / LBT / quiet / clear-mute
+  bool quiet_mode_active_ = false;
+  uint8_t quiet_mode_level_ = kM19QuietOff;  // off|light|full|minimal
+  uint8_t cad_policy_ = kM19CadPolicyFull;
+  String rf_profile_id_ = kM19RfProfileMedium;
+  bool binary_air_runtime_ = false;  // R7: soak_begin binary_air (compile default remains false)
+  float cmd_reported_bw_khz_ = 0.0f;
+  uint8_t cmd_reported_sf_ = 0;
+  String cmd_reported_profile_;
+  bool cmd_reported_binary_air_ = false;
+  bool cmd_radio_profile_known_ = false;
+  static constexpr size_t kM19PingTagMap = 32;
+  uint16_t ping_ack_tags_[kM19PingTagMap] = {};
+  uint16_t ping_ack_seqs_[kM19PingTagMap] = {};
+  String ping_ack_mids_[kM19PingTagMap];
+  size_t ping_ack_map_idx_ = 0;
+  bool cad_hardware_active_ = true;
+  bool soft_lbt_active_ = false;
+  unsigned long lbt_backoff_until_ms_ = 0;
+  uint32_t soft_lbt_defer_count_ = 0;
+  uint32_t tx_backoff_count_ = 0;
+  uint32_t echo_rx_window_open_count_ = 0;
+  uint32_t echo_rx_window_success_count_ = 0;
+  uint32_t echo_rx_window_timeout_count_ = 0;
+  uint32_t echo_rx_clear_mute_count_ = 0;
+  uint32_t tx_mute_expired_count_ = 0;
+  uint32_t tx_mute_cleared_by_echo_count_ = 0;
+  uint32_t quiet_mode_enter_count_ = 0;
+  uint32_t quiet_mode_exit_count_ = 0;
+  uint32_t duplicate_echo_count_ = 0;
+  int32_t last_echo_seq_cleared_ = 0;
+  bool m19InEchoWaitWindow() const;
+  bool m19ShouldDeferNonUrgentTx(MsgPriority priority, const char* type_hint) const;
+  bool m19TryListenBeforeTalk(MsgPriority priority, const char* type_hint);
+  void m19ClearMuteOnEchoRx(int32_t seq);
+  void m19SetQuietMode(bool active, uint8_t level = kM19QuietFull);
+  void m19RememberPingAckTag(uint16_t ack_tag, const char* nsu_mid, uint16_t seq = 0);
+  const char* m19LookupPingAckTag(uint16_t ack_tag) const;
+  const char* m19LookupPingAckBySeq(uint16_t seq) const;
+  bool m19BinaryAirActive() const { return kM19PingBinaryAir || binary_air_runtime_; }
+  void m19SetBinaryAirRuntime(bool on) { binary_air_runtime_ = on; }
+  bool m19ApplyRadioProfile(const char* profile_id);
+  void m19FillRadioProfileJson(JsonObject p) const;
+  void m19FillAirCapabilitiesJson(JsonObject p) const;
+  void m19RequestCommanderRadioProfile();
+  uint8_t m19CadPolicy() const { return cad_policy_; }
+  void m19SetCadPolicy(uint8_t policy) { cad_policy_ = policy; }
   AckManager ack_;
   MessageDedupe dedupe_;
   LinkHistory link_history_;
@@ -181,6 +275,7 @@ class App {
   unsigned long last_manual_send_ms_ = 0;
   unsigned long last_lora_tx_ms_ = 0;
   unsigned long last_history_ms_ = 0;
+  unsigned long last_lq_snap_ms_ = 0;
   unsigned long bound_at_ms_ = 0;
   unsigned long last_bind_hb_ms_ = 0;
   unsigned long bind_request_ms_ = 0;
@@ -256,9 +351,14 @@ class App {
   bool transmitNow(const String& line, const char* type_hint, MsgPriority priority, bool requires_ack,
                    const String& mid);
   void processTxQueue();
+  void processLoopbackTxQueue();
+  void sendLoopbackUsbStage(const char* stage, const char* ack_mid, const char* vehicle_id,
+                            int32_t seq, bool accepted, bool routed, const char* reason);
+  bool isLoopbackLoraType(const char* type_hint) const;
   void processAckTimeouts();
   void sendTxHeartbeat();
   void sendRangePacket();
+  void maybeEmitLinkQualitySnapshot();
   void onLoraLine(const String& line, int rssi, float snr);
   void handleIncomingJson(JsonDocument& doc, int rssi, float snr);
   void sendAck(const char* ack_mid, bool ok, const char* from_id);
@@ -289,9 +389,17 @@ class App {
   void applyDirectSingleSideEffects();
   FleetEntry* findFleetEntry(const String& vehicle_id);
   const FleetEntry* findFleetEntry(const String& vehicle_id) const;
+  FleetEntry* findFleetEntryByHardwareUid(const String& hardware_uid);
+  const FleetEntry* findFleetEntryByHardwareUid(const String& hardware_uid) const;
   FleetEntry* upsertFleetEntry(const String& vehicle_id, const String& node_id);
+  FleetEntry* upsertPeerByHardwareUid(const String& hardware_uid, const String& vehicle_id,
+                                      const String& node_id);
+  FleetEntry* notePeerPacket(JsonDocument& doc, int rssi, float snr, bool count_as_heartbeat);
   bool isVehicleOnline(const String& vehicle_id) const;
   int countOnlineFleet() const;
+  int countPeersByState(LinkPresenceState state) const;
+  int countLivePeers() const;  // online + stale (physical LoRa presence)
+  void appendPeerConnectionsJson(JsonObject p) const;
   void updateFleetHealth(FleetEntry& entry);
   String manualControlBlockReason() const;
   String controlTargetVehicleId() const;

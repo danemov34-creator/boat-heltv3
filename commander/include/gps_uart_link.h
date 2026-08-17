@@ -16,6 +16,7 @@ struct GpsUartStatus {
   bool gps_ok = false;
   bool has_fix = false;
   bool valid_location = false;
+  uint8_t fix_type = 0;
   uint8_t sats = 0;
   float hdop = 0.0f;
   double lat = 0.0;

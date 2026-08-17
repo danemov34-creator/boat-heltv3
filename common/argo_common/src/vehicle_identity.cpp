@@ -3,9 +3,11 @@
 #include <cstring>
 
 namespace {
-constexpr const char* kIdentityNs = "argo_cmd_identity";
+// ESP32 NVS namespace max length is 15 characters.
+constexpr const char* kIdentityNs = "cmd_identity";
 
-const char* kAllowedPrefixes[] = {"BOAT", "ROVER", "DRONE", "GATEWAY", "PAYLOAD", nullptr};
+const char* kAllowedPrefixes[] = {
+    "BOAT", "ROVER", "DRONE", "FPV", "PLANE", "VEH", "GATEWAY", "PAYLOAD", nullptr};
 
 uint32_t fnv1a(const uint8_t* data, const size_t len) {
   uint32_t hash = 2166136261u;
@@ -28,12 +30,22 @@ bool isUpperAlphaNumDash(const char* s) {
 }
 
 bool hasForbiddenControlKeys(JsonObjectConst p) {
+  // Returns true when payload is SAFE (no forbidden actuator/control keys).
   static const char* kForbidden[] = {
-      "thr", "str", "throttle", "steering", "arm", "motor", "servo", "mode_cmd",
-      "manual_control", "mc", "route", "mission", "swarm", nullptr};
+      "thr",           "str",
+      "throttle",      "steering",
+      "arm",           "servo",
+      "mode_cmd",      "manual_control",
+      "mc",            "route",
+      "mission",       "swarm",
+      "mavlink_system_id", "sysid",
+      nullptr};
   for (const char** key = kForbidden; *key; ++key) {
     if (!p[*key].isNull()) return false;
   }
+  // Identity-only: rewrite_mavlink_sysid must not be true.
+  if (p["rewrite_mavlink_sysid"] | false) return false;
+  if (p["enable_control"] | false) return false;
   return true;
 }
 }  // namespace

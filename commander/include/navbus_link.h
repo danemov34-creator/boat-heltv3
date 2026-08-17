@@ -16,7 +16,8 @@ class NavBusLink {
   void fillHeartbeatCompact(JsonObject dest) const;
 
  private:
-  void handleMessage(const char* type, JsonObjectConst p, unsigned long now_ms);
+  void handleMessage(const char* type, JsonObjectConst envelope, JsonObjectConst p,
+                     unsigned long now_ms);
   void refreshConnected(unsigned long now_ms);
 
   EventLog* log_ = nullptr;

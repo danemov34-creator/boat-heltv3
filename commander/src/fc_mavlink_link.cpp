@@ -1,5 +1,7 @@
 #include "fc_mavlink_link.h"
 
+#include "ardu_param_safety.h"
+
 #include <string.h>
 
 #include "event_log.h"
@@ -513,8 +515,10 @@ bool FcMavlinkLink::setParam(const char* id, const float value, const int type, 
     error = "bad_param_id";
     return false;
   }
-  if (!keepParamId(id)) {
-    error = "param_not_in_ardu_scope";
+  // Write path: only safe_config whitelist (M18 guarded). Read/store may still keep broader set.
+  if (!ardu_safety::isWhitelistedSafeConfig(id) ||
+      ardu_safety::classifyParam(id) != ardu_safety::SafetyClass::SafeConfig) {
+    error = "safety_class_blocked";
     return false;
   }
   uint8_t payload[23] = {};
@@ -528,7 +532,7 @@ bool FcMavlinkLink::setParam(const char* id, const float value, const int type, 
     return false;
   }
   upsertParam(id, value, payload[20], 0);
-  if (log_) log_->info("fc", "param_set");
+  if (log_) log_->info("fc", "param_set_guarded");
   return true;
 }
 

@@ -209,24 +209,23 @@ void DisplayManager::drawIfReady() {
     }
     drawPageIndicator(cached_, 0);
     g_display->drawString(0, 0, "A.R.G.O. TX");
-    g_display->drawString(0, 14, "MODE: GATEWAY");
-    String linkLine = "LINK: ";
-    if (!cached_.active_link_name || !cached_.active_link_name[0]) {
-      linkLine += "NO LINK";
-    } else if (cached_.nsu_usb_error) {
-      linkLine += "ERR";
-    } else {
-      const bool manual = cached_.link_policy_mode && strcmp(cached_.link_policy_mode, "MANUAL") == 0;
-      linkLine += manual ? "MAN " : "AUTO ";
-      String name = cached_.active_link_name;
-      if (name.startsWith("lora")) linkLine += "LORA";
-      else linkLine += name.substring(0, 8);
+    String usbPeer = String("USB:") + (cached_.nsu_connected ? "OK" : "NO");
+    usbPeer += " Peer:" + String(cached_.peers_live > 0 ? cached_.peers_live : cached_.fleet_count);
+    g_display->drawString(0, 14, usbPeer);
+    String linkLine = "L:";
+    if (cached_.link_ok) linkLine += "OK";
+    else linkLine += "NO";
+    if (cached_.last_peer_packet_type && cached_.last_peer_packet_type[0]) {
+      linkLine += " ";
+      linkLine += cached_.last_peer_packet_type;
     }
-    g_display->drawString(0, 28, linkLine + " H:" + String(cached_.active_link_health));
-    String fleetLine = String("Fleet:") + String(cached_.fleet_count);
-    if (cached_.link_ok) fleetLine += " LoRa:OK";
-    else fleetLine += " LoRa:NO";
-    g_display->drawString(0, 42, fleetLine);
+    g_display->drawString(0, 28, linkLine);
+    if ((cached_.peers_live > 0 ? cached_.peers_live : cached_.fleet_count) == 0 &&
+        cached_.connections_zero_reason_short && cached_.connections_zero_reason_short[0]) {
+      g_display->drawString(0, 42, cached_.connections_zero_reason_short);
+    } else {
+      g_display->drawString(0, 42, String("Known:") + String(cached_.peers_known));
+    }
     g_display->display();
     return;
   }

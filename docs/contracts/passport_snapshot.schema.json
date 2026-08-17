@@ -1,0 +1,91 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "passport_snapshot.schema.json",
+  "title": "passport_snapshot",
+  "description": "BOAT/COMMANDER → NSU/ARGO digital passport (M18.BIND.PASSPORT.FLOW.R5)",
+  "type": "object",
+  "required": ["v", "t", "p"],
+  "properties": {
+    "v": { "const": 1 },
+    "t": { "enum": ["passport_snapshot", "passport"] },
+    "mid": { "type": "string" },
+    "vid": { "type": ["string", "null"] },
+    "hid": { "type": "string" },
+    "ack": { "type": "string" },
+    "p": {
+      "type": "object",
+      "required": ["schema_version", "hardware_uid", "identity_state"],
+      "properties": {
+        "schema_version": { "type": "integer", "minimum": 2 },
+        "vehicle_id": { "type": ["string", "null"] },
+        "identity_state": { "enum": ["UNASSIGNED", "ASSIGNED", "CONFLICT", "LOCKED"] },
+        "hardware_uid": { "type": "string", "minLength": 1 },
+        "identity": {
+          "type": "object",
+          "properties": {
+            "vehicle_id": { "type": ["string", "null"] },
+            "hardware_uid": { "type": "string" },
+            "identity_state": { "type": "string" },
+            "mavlink_system_id": { "type": ["integer", "null"] }
+          }
+        },
+        "platform": {
+          "type": "object",
+          "properties": {
+            "platform_type": { "enum": ["boat", "rover", "fpv", "airplane", "unknown"] },
+            "display_name": { "type": ["string", "null"] },
+            "frame_type": { "type": ["string", "null"] }
+          }
+        },
+        "propulsion": {
+          "type": "object",
+          "properties": {
+            "motor_count": { "type": ["integer", "null"] },
+            "motors": { "type": "array" },
+            "motor_type": { "type": ["string", "null"] },
+            "motor_model": { "type": ["string", "null"] },
+            "motor_power": { "type": ["string", "null"] },
+            "esc_type": { "type": ["string", "null"] },
+            "esc_model": { "type": ["string", "null"] },
+            "notes": { "type": ["string", "null"] }
+          }
+        },
+        "controller": { "type": "object" },
+        "controller_block": { "type": "object" },
+        "peripherals": {
+          "type": "object",
+          "properties": {
+            "devices": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "device_id": { "type": "string" },
+                  "device_type": {
+                    "enum": [
+                      "gps", "imu", "compass", "barometer", "sonar", "lidar",
+                      "camera", "power_module", "esc", "servo_controller", "unknown"
+                    ]
+                  },
+                  "bus": {
+                    "enum": ["i2c", "uart", "can", "spi", "gpio", "mavlink", "unknown"]
+                  },
+                  "status": { "type": "string" }
+                }
+              }
+            }
+          }
+        },
+        "control_inventory": { "type": "object" },
+        "timestamps": { "type": "object" },
+        "raw": { "type": "object" },
+        "safety": {
+          "type": "object",
+          "properties": {
+            "control_allowed": { "const": false }
+          }
+        }
+      }
+    }
+  }
+}
